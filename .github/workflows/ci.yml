@@ -7,7 +7,11 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded runs on PRs only. A push to main must never cancel
+  # the in-flight main run: a cancelled run is not a verdict, and the
+  # ruleset's required contexts come from exactly these runs
+  # (temper ci.concurrency: main_cancellable).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

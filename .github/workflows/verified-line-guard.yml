@@ -11,6 +11,13 @@ on:
   pull_request:
     branches: [main]
 
+# PR-only workflow: cancel the superseded run when the PR head moves
+# (temper ci.concurrency: pr_not_cancelled). The expression matches the
+# fleet shape and stays correct if a non-PR trigger is ever added.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   pull-requests: read
