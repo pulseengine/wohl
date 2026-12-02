@@ -310,7 +310,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-20
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: wohl
@@ -772,6 +772,39 @@ jobs:
           fi
           rm crates/wohl-leak/plain/src/scratch_control.rs
           cargo run -q -p trust-escape-ledger
+
+  proof-gate:
+    # Aggregate context for the proof jobs, so the main-required-checks
+    # ruleset can require one name in place of ledger + Verus + the 7 Kani
+    # legs (swapping the ruleset to the 13-context list is the owner's step;
+    # .github/required-contexts.txt mirrors whatever is applied).
+    # `if: always()` is load-bearing: a required job that is SKIPPED because
+    # one of its needs failed counts as passing on GitHub, so this job always
+    # reports and fails unless every needed result is literally 'success'.
+    # The Verified-line guard lives in its own workflow and `needs` cannot
+    # cross workflows, so it stays its own required context.
+    name: Proof gate (ledger + Verus + Kani)
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [trust-escape-ledger, verus, kani]
+    steps:
+      - name: Every proof job succeeded
+        env:
+          LEDGER: ${{ needs.trust-escape-ledger.result }}
+          VERUS: ${{ needs.verus.result }}
+          KANI: ${{ needs.kani.result }}
+        run: |
+          set -euo pipefail
+          fail=0
+          for pair in "trust-escape-ledger=$LEDGER" "verus=$VERUS" "kani=$KANI"; do
+            job="${pair%%=*}"; res="${pair#*=}"
+            echo "$job: $res"
+            if [ "$res" != "success" ]; then
+              echo "::error::proof job '$job' finished '$res' (a skipped or cancelled need is red here, not a pass)"
+              fail=1
+            fi
+          done
+          exit "$fail"
 
   script-portability:
     name: Script portability (shellcheck + Python 3.9 floor)
