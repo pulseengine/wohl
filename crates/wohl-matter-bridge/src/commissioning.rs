@@ -46,6 +46,7 @@ use embassy_futures::select::select4;
 use log::{debug, error, info, warn};
 
 use rs_matter::crypto::{Crypto, Rng};
+use rs_matter::dm::clusters::app::on_off::{self, NoLevelControl, OnOffHooks};
 use rs_matter::dm::clusters::decl::boolean_state;
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
@@ -57,18 +58,22 @@ use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::persist::DirKvBlobStore;
+use rs_matter::persist::VENDOR_KEYS_START;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::transport::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::transport::exchange::MatterBuffers;
 use rs_matter::utils::init::InitMaybeUninit;
 use rs_matter::utils::select::Coalesce;
-use rs_matter::{MATTER_PORT, Matter, clusters, crypto::default_crypto, devices, root_endpoint};
+use rs_matter::{
+    MATTER_PORT, Matter, clusters, crypto::default_crypto, devices, root_endpoint, with,
+};
 
 use static_cell::StaticCell;
 
 use crate::cache::{AttributeCache, AttributeKey, AttributeValue};
 use crate::cluster::MatterCluster;
+use crate::presence::{HttpActuator, PresenceConfig};
 
 /// Matter Device Type Library id for a Water Leak Detector
 /// (Matter 1.2+, DTL `0x0043`). This rs-matter revision does not
@@ -86,6 +91,20 @@ const DEV_TYPE_WATER_LEAK_DETECTOR: DeviceType = DeviceType {
 /// general wohl-zone → Matter-endpoint allocation policy is the
 /// next slice (DESIGN.md §7.1).
 const WATER_LEAK_ENDPOINT: u16 = 1;
+
+/// Matter Device Type Library id for an On/Off Plug-in Unit (DTL
+/// `0x010A`). This rs-matter revision ships no plug constant, so we
+/// define it like `DEV_TYPE_WATER_LEAK_DETECTOR` above. The mandatory
+/// server cluster is OnOff — the presence lane's controllable
+/// endpoint (SWARCH-WOHL-010, SWREQ-MATTER-006).
+const DEV_TYPE_ON_OFF_PLUG_IN_UNIT: DeviceType = DeviceType {
+    dtype: 0x010A,
+    drev: 3,
+};
+
+/// The Matter endpoint id of the presence lane's controllable
+/// endpoint (endpoint 0 is the root node, 1 the water-leak sensor).
+const PRESENCE_ENDPOINT: u16 = 2;
 
 // BSS-allocated static singletons — see `onoff_light.rs` for the
 // rationale. Each is initialized exactly once via the
@@ -171,15 +190,41 @@ fn run_matter(state_dir: PathBuf, cache: Arc<AttributeCache>) -> Result<(), Erro
     // a real one when attestation certs ship.
     let crypto = default_crypto(rand::rng(), DAC_PRIVKEY);
 
-    // ── Step 5: Build the Interaction Model over the data-model handler.
+    // ── Step 5: Presence lane (SWARCH-WOHL-010). Load the
+    // owner-provisioned runtime config; with one, spawn the worker
+    // that applies the off-delay hold + heartbeat and drives the
+    // downstream HTTP actuator. Without one the endpoint still exists
+    // and tracks state — only the downstream drive is absent. A
+    // present-but-broken config is loud but never fatal: the bridge's
+    // sensor endpoints must survive a provisioning typo.
+    let (presence_tx, presence_rx) = std::sync::mpsc::channel::<bool>();
+    match PresenceConfig::load(&PresenceConfig::default_path()) {
+        Ok(Some(cfg)) => {
+            let actuator = Box::new(HttpActuator::new(cfg.clone()));
+            crate::presence::spawn_worker(cfg, actuator, presence_rx)?;
+        }
+        Ok(None) => info!("[wohl-presence] no runtime config; downstream actuator disabled"),
+        Err(e) => error!("[wohl-presence] config invalid, downstream actuator DISABLED: {e}"),
+    }
+
+    // ── Step 6: Build the Interaction Model over the data-model handler.
     // The root endpoint carries the commissioning clusters; the
-    // water-leak endpoint exposes BooleanState served from the cache.
-    let rand = crypto.rand()?;
+    // water-leak endpoint exposes BooleanState served from the cache;
+    // the presence endpoint serves OnOff through the handler below.
+    let mut rand = crypto.rand()?;
+    let presence_logic =
+        PresenceOnOffLogic::new(presence_tx, Arc::clone(&cache), PRESENCE_ENDPOINT as u32);
+    let on_off_handler = on_off::OnOffHandler::<_, NoLevelControl>::new_standalone(
+        Dataver::new_rand(&mut rand),
+        PRESENCE_ENDPOINT,
+        VENDOR_KEYS_START,
+        presence_logic,
+    );
     let im = InteractionModel::new(
-        &matter,
+        matter,
         &crypto,
         buffers,
-        bridge_handler(rand, cache),
+        bridge_handler(rand, cache, &on_off_handler),
         &kv,
         state,
     );
@@ -192,14 +237,14 @@ fn run_matter(state_dir: PathBuf, cache: Arc<AttributeCache>) -> Result<(), Erro
     let mut respond = pin!(responder.run::<4, 4>());
     let mut dm_job = pin!(im.run());
 
-    // ── Step 6: UDP transport bound to MATTER_SOCKET_BIND_ADDR
+    // ── Step 7: UDP transport bound to MATTER_SOCKET_BIND_ADDR
     //         (the IPv6 ANY address on the IANA-assigned Matter port).
     let socket = async_io::Async::<UdpSocket>::bind(MATTER_SOCKET_BIND_ADDR)?;
 
     let mut mdns = pin!(run_builtin_mdns(matter, &crypto));
     let mut transport = pin!(matter.run(&crypto, &socket, &socket, &socket));
 
-    // ── Step 7: If we have no commissioned fabric, print the QR code
+    // ── Step 8: If we have no commissioned fabric, print the QR code
     // and open a basic commissioning window. Once a controller
     // commissions us, this branch never runs again on subsequent boots
     // — `is_commissioned()` returns true.
@@ -212,7 +257,7 @@ fn run_matter(state_dir: PathBuf, cache: Arc<AttributeCache>) -> Result<(), Erro
         info!("[wohl-matter] fabric already commissioned — ready to serve controllers");
     }
 
-    // ── Step 8: Run all four futures concurrently until one returns.
+    // ── Step 9: Run all four futures concurrently until one returns.
     // `coalesce()` turns the `Either4` result into the inner `Result`.
     let all = select4(&mut transport, &mut mdns, &mut respond, &mut dm_job).coalesce();
     info!("[wohl-matter] entering matter event loop");
@@ -282,6 +327,74 @@ impl boolean_state::ClusterHandler for CacheBooleanState {
     }
 }
 
+/// Device-side logic for the presence lane's On/Off Plug-in Unit
+/// endpoint (SWREQ-MATTER-006). rs-matter's `OnOffHandler` owns the
+/// OnOff attribute, command decoding and persistence; this hook is
+/// called with the final boolean (on startup restore and on every
+/// accepted On/Off/Toggle). It mirrors the state into the attribute
+/// cache (observability) and hands it to the presence worker, which
+/// applies the off-delay hold and drives the downstream actuator.
+struct PresenceOnOffLogic {
+    /// Channel to the presence worker. `mpsc::Sender` is `!Sync` and
+    /// `OnOffHooks` requires `Sync`, hence the mutex.
+    tx: std::sync::Mutex<std::sync::mpsc::Sender<bool>>,
+    cache: Arc<AttributeCache>,
+    wohl_endpoint_id: u32,
+}
+
+impl PresenceOnOffLogic {
+    fn new(
+        tx: std::sync::mpsc::Sender<bool>,
+        cache: Arc<AttributeCache>,
+        wohl_endpoint_id: u32,
+    ) -> Self {
+        Self {
+            tx: std::sync::Mutex::new(tx),
+            cache,
+            wohl_endpoint_id,
+        }
+    }
+}
+
+impl OnOffHooks for PresenceOnOffLogic {
+    /// Base OnOff cluster, no Lighting feature: the On/Off Plug-in
+    /// Unit device type mandates only the OnOff attribute and the
+    /// Off/On/Toggle commands.
+    const CLUSTER: Cluster<'static> = on_off::FULL_CLUSTER
+        .with_revision(6)
+        .with_attrs(with!(required; on_off::AttributeId::OnOff))
+        .with_cmds(with!(
+            on_off::CommandId::Off | on_off::CommandId::On | on_off::CommandId::Toggle
+        ));
+
+    fn set_on_off(&self, on: bool) {
+        info!(
+            "[wohl-presence] endpoint commanded {}",
+            if on { "On" } else { "Off" }
+        );
+        // Mirror into the cache (cluster OnOff 0x0006, attribute
+        // OnOff 0x0000) so tests and future publishers can observe it.
+        self.cache.set(
+            AttributeKey::new(self.wohl_endpoint_id, 0x0006, 0x0000),
+            AttributeValue::Bool(on),
+        );
+        match self.tx.lock() {
+            Ok(tx) => {
+                if tx.send(on).is_err() {
+                    // No worker (no runtime config): the endpoint still
+                    // tracks state; only the downstream drive is absent.
+                    debug!("[wohl-presence] no presence worker; command not forwarded");
+                }
+            }
+            Err(_) => error!("[wohl-presence] command channel mutex poisoned"),
+        }
+    }
+
+    async fn handle_off_with_effect(&self, _effect: on_off::EffectVariantEnum) {
+        // No off-effect on a plug-style endpoint.
+    }
+}
+
 /// The Node descriptor: the root endpoint (for commissioning) plus a
 /// single Water Leak Detector device-type endpoint exposing
 /// BooleanState. This slice proves the cache → handler → controller
@@ -299,10 +412,19 @@ const NODE: Node<'static> = Node {
             devices!(DEV_TYPE_WATER_LEAK_DETECTOR),
             clusters!(desc::DescHandler::CLUSTER, boolean_state::FULL_CLUSTER),
         ),
+        Endpoint::new(
+            PRESENCE_ENDPOINT,
+            devices!(DEV_TYPE_ON_OFF_PLUG_IN_UNIT),
+            clusters!(desc::DescHandler::CLUSTER, PresenceOnOffLogic::CLUSTER),
+        ),
     ],
 };
 
-fn bridge_handler(mut rand: impl Rng + Copy, cache: Arc<AttributeCache>) -> impl DataModel {
+fn bridge_handler<'a>(
+    mut rand: impl Rng + Copy,
+    cache: Arc<AttributeCache>,
+    on_off_handler: &'a on_off::OnOffHandler<'a, PresenceOnOffLogic, NoLevelControl>,
+) -> impl DataModel + 'a {
     (
         NODE,
         endpoints::EthSysHandlerBuilder::new()
@@ -326,6 +448,18 @@ fn bridge_handler(mut rand: impl Rng + Copy, cache: Arc<AttributeCache>) -> impl
                     )
                     .adapt(),
                 ),
+            )
+            // The presence endpoint's descriptor cluster.
+            .chain(
+                |e, c| e == PRESENCE_ENDPOINT && c == desc::DescHandler::CLUSTER.id,
+                Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),
+            )
+            // The presence endpoint's OnOff server, backed by the
+            // rs-matter OnOffHandler built in `run_matter` (it needs
+            // to outlive the chain, hence the reference).
+            .chain(
+                |e, c| e == PRESENCE_ENDPOINT && c == PresenceOnOffLogic::CLUSTER.id,
+                Async(on_off::HandlerAdaptor(on_off_handler)),
             ),
     )
 }

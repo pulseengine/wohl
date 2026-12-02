@@ -30,6 +30,7 @@ pub mod cache;
 pub mod cluster;
 pub mod conversion;
 pub mod logging;
+pub mod presence;
 pub mod types;
 
 #[cfg(feature = "rs-matter-backend")]
