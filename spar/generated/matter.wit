@@ -1,20 +1,40 @@
 // Generated from AADL process: Wohl_Matter::matter
-package wohl_matter:matter;
+package wohl-matter:matter;
 
 interface matter-ports {
-    on-notification_in: func() -> option<bytes>;
-    on-message_in: func() -> option<mattermessage>;
-    emit-message_out: func(val: mattermessage);
-    emit-announce_out: func(val: bytes);
-    on-clock_in: func() -> option<monotonictime>;
-    on-entropy_in: func() -> option<entropybytes>;
+    type actuator-request = list<u8>;
+    type entropy-bytes = list<u8>;
+    type matter-message = list<u8>;
+    type monotonic-time = u64;
+
+    on-notification-in: func() -> option<list<u8>>;
+    on-message-in: func() -> option<matter-message>;
+    emit-message-out: func(val: matter-message);
+    emit-announce-out: func(val: list<u8>);
+    emit-actuator-out: func(val: actuator-request);
+    on-clock-in: func() -> option<monotonic-time>;
+    on-entropy-in: func() -> option<entropy-bytes>;
 }
 
 world matter-world {
     import matter-ports;
-    export mdns: func();
-    export event_loop: func();
-    export commissioning: func();
-    export publisher: func();
-    export persistor: func();
+    export mdns-compute: func();
+    export event-loop-initialize: func();
+    export event-loop-compute: func();
+    export event-loop-finalize: func();
+    export commissioning-initialize: func();
+    export commissioning-compute: func();
+    export commissioning-finalize: func();
+    export publisher-initialize: func();
+    export publisher-compute: func();
+    export publisher-finalize: func();
+    export persistor-initialize: func();
+    export persistor-compute: func();
+    export persistor-finalize: func();
+    export presence-hold-initialize: func();
+    export presence-hold-compute: func();
+    export presence-hold-finalize: func();
+    export http-actuator-initialize: func();
+    export http-actuator-compute: func();
+    export http-actuator-finalize: func();
 }

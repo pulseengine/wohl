@@ -18,8 +18,8 @@ cp /tmp/wohl-wit/wit/*.wit spar/generated/
 |---|---|---|
 | `monitors.wit` | `Wohl_Firmware::HubMonitorProcess.Impl` | The verified monitor + dispatcher chain on the hub. |
 | `ota.wit` | `Wohl_Firmware::OTAManagerProcess.Impl` | OTA delivery + attestation collection. |
-| `fw.wit` | `Wohl_Firmware::ClimateFirmwareProcess.Impl` | Sensor-node firmware ports (example: ClimateNode). |
-| `matter.wit` | `Wohl_Matter::MatterBridgeProcess.Impl` | Matter Bridge component set (0.3.0). |
+| `matter.wit` | `Wohl_Matter::MatterBridgeProcess.Impl` | Matter Bridge component set, incl. the presence hold controller + HTTP actuator lane. |
+| `*-fw.wit` (one per node instance) | `Wohl_Firmware::*FirmwareProcess.Impl` | Sensor-node firmware ports. spar ≥0.49 emits one file per deployed node instance (replacing the single example `fw.wit`); the `zu` infix in the filenames is spar's WIT-identifier escaping of `_` in instance names. |
 
 ## Relationship to `crates/*/wit/`
 

@@ -72,6 +72,17 @@ public
       Data_Size => 1280 Bytes; -- IPv6 minimum MTU, typical Matter MTU
   end MatterMessage;
 
+  data ActuatorRequest
+    -- One outbound call to a downstream building-automation input:
+    -- target input name + the commanded boolean state. Produced by the
+    -- presence hold controller (on edges and on the periodic state
+    -- heartbeat) and executed by the HTTP actuator. The target name
+    -- and endpoint credentials live only in owner-provisioned runtime
+    -- configuration on the hub, never in this model.
+    properties
+      Data_Size => 128 Bytes; -- input name (≤64) + state + request metadata
+  end ActuatorRequest;
+
   data MonotonicTime
     -- Host monotonic time in microseconds, pulled by the verified core to
     -- drive the embassy-time clock (SWARCH-WOHL-008 seam). The core cannot
@@ -175,6 +186,50 @@ public
       Stack_Size => 4096 Bytes;
   end MatterBridgePublisher;
 
+  thread PresenceHoldController
+    -- Consumes OnOff Invoke commands addressed to the bridge's
+    -- controllable bridged endpoint (On/Off Plug-in Unit) and drives
+    -- the downstream automation input through the HTTP actuator with
+    -- an asymmetric hold: On forwards immediately and cancels any
+    -- pending hold; Off starts a configurable off-delay (default 45
+    -- minutes, 30-60 range) and forwards only when it expires without
+    -- an intervening On. A periodic tick drives hold expiry and the
+    -- 10-minute state heartbeat (the current state is re-sent even
+    -- without an edge, so a forced downstream mismatch is repaired
+    -- within one heartbeat period). Also republishes the endpoint's
+    -- OnOff attribute so subscribed controllers see the live state.
+    features
+      command_in: in event data port MatterCommand;
+      actuator_out: out event data port ActuatorRequest;
+      state_out: out event data port BridgedAttributeUpdate;
+    properties
+      Dispatch_Protocol => Hybrid; -- event-driven on command_in, plus
+                                   -- the periodic tick below
+      Period => 60000 ms; -- 1-min tick: hold countdown + heartbeat pacing
+      Compute_Execution_Time => 0 ms .. 2 ms;
+      Deadline => 100 ms;
+      Priority => 5;
+      Stack_Size => 4096 Bytes;
+  end PresenceHoldController;
+
+  thread HttpActuator
+    -- Executes ActuatorRequest records as outbound HTTP calls on the
+    -- LAN to the downstream building controller. A failed call (auth
+    -- error, timeout, connection refused) is logged and retried with
+    -- backoff; it never crashes the bridge and never blocks the hold
+    -- controller (requests queue at this thread's port).
+    features
+      request_in: in event data port ActuatorRequest;
+      http_out: out event data port ActuatorRequest; -- LAN-side call
+    properties
+      Dispatch_Protocol => Sporadic;
+      Compute_Execution_Time => 0 ms .. 20 ms; -- request build + handoff;
+                                               -- network wait is async
+      Deadline => 5000 ms; -- LAN HTTP round-trip budget incl. one retry
+      Priority => 3;
+      Stack_Size => 8192 Bytes; -- HTTP client state
+  end HttpActuator;
+
   thread FabricPersistor
     -- Writes / reads FabricRecord to durable storage (default path
     -- /var/lib/wohl/matter/fabrics/). fsync per write so a commissioned
@@ -206,6 +261,8 @@ public
       message_in: in event data port MatterMessage;
       message_out: out event data port MatterMessage;
       announce_out: out event data port;
+      -- Outbound building-automation calls from the presence lane
+      actuator_out: out event data port ActuatorRequest;
       -- SWARCH-WOHL-008 host seam (clock + entropy) consumed by the
       -- verified core. Exposed at the process boundary so codegen emits
       -- the import funcs the wasm component depends on.
@@ -220,6 +277,8 @@ public
       commissioning: thread CommissioningHandler;
       publisher: thread MatterBridgePublisher;
       persistor: thread FabricPersistor;
+      presence_hold: thread PresenceHoldController;
+      http_actuator: thread HttpActuator;
     connections
       -- mDNS announces leave the process
       c_announce: port mdns.announce_out -> announce_out;
@@ -261,6 +320,19 @@ public
       -- monitors to cache; the wire-side pull happens beyond the
       -- model boundary inside rs-matter's runtime.
       c_attr: port publisher.attribute_out -> event_loop.attribute_in;
+
+      -- Presence lane: OnOff Invoke commands addressed to the
+      -- controllable bridged endpoint route to the hold controller
+      -- (the event loop dispatches by target cluster, exactly as it
+      -- routes commissioning-cluster commands to the handler above).
+      c_cmd_onoff: port event_loop.command_out -> presence_hold.command_in;
+      -- Hold controller drives the HTTP actuator (edges + heartbeat)
+      c_hold_req: port presence_hold.actuator_out -> http_actuator.request_in;
+      -- The endpoint's OnOff attribute state flows back to the event
+      -- loop for Reports on subscriptions, same path as sensor updates.
+      c_hold_state: port presence_hold.state_out -> event_loop.attribute_in;
+      -- Outbound automation calls leave the process onto the LAN
+      c_actuator_out: port http_actuator.http_out -> actuator_out;
   end MatterBridgeProcess.Impl;
 
 end Wohl_Matter;
