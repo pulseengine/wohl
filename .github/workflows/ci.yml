@@ -102,7 +102,7 @@ jobs:
       # If we want SHA-pinning parity with the rest of this workflow,
       # bump to a sha256 in a follow-up — for now @v2 keeps us on
       # security patches in the v2 major automatically.
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+      - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/Cargo.toml
           command: check bans licenses advisories sources
@@ -114,32 +114,32 @@ jobs:
       # resolves deny.toml upward from the manifest, so every nested
       # check runs under the same root policy and ignore list.
       - name: "Nested lock audit: fuzz"
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/fuzz/Cargo.toml
           command: check advisories
       - name: "Nested lock audit: wohl-leak/wasm"
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/crates/wohl-leak/wasm/Cargo.toml
           command: check advisories
       - name: "Nested lock audit: matter-core witness"
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/crates/wohl-matter-core/witness/Cargo.toml
           command: check advisories
       - name: "Nested lock audit: spike2-exec"
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/crates/wohl-matter-core/spike2-exec/Cargo.toml
           command: check advisories
       - name: "Nested lock audit: spike2c transport"
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/crates/wohl-matter-core/spike2c-compose/transport/Cargo.toml
           command: check advisories
       - name: "Nested lock audit: spike2c mcore"
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/crates/wohl-matter-core/spike2c-compose/mcore/Cargo.toml
           command: check advisories
@@ -184,7 +184,7 @@ jobs:
       - name: "Control: planted advisory in a nested lock"
         id: advisory_control
         continue-on-error: true
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
         with:
           manifest-path: wohl/tools/lockfile-controls/advisory-fixture/Cargo.toml
           command: check advisories
@@ -384,7 +384,7 @@ jobs:
       # nixpkgs-backed rocq_toolchains repo at Bazel analysis time,
       # so every Bazel job needs nix-build on PATH (see MODULE.bazel
       # comment). Pinned to cachix/install-nix-action v31.10.6.
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
@@ -454,7 +454,7 @@ jobs:
       # so every Bazel job needs nix-build on PATH (see MODULE.bazel
       # comment). Pinned to the same SHA as the verus job above so
       # both stay aligned on cachix/install-nix-action v31.10.6.
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true

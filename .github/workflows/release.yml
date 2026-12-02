@@ -171,7 +171,7 @@ jobs:
           fetch-depth: 0
       # rules_rocq_rust's module extension needs nix-build on PATH at Bazel
       # analysis time (same pin as ci.yml's bazel jobs).
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
