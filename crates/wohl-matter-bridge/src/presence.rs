@@ -125,9 +125,16 @@ impl PresenceConfig {
         // Clamp instead of refusing: a slightly out-of-range delay is an
         // owner intent worth honoring at the nearest allowed value, and
         // the clamp is observable in the worker's startup log line.
-        let off_delay_secs = off_delay_secs
-            .max(*OFF_DELAY_RANGE_SECS.start())
-            .min(*OFF_DELAY_RANGE_SECS.end());
+        // WOHL_PRESENCE_ALLOW_SHORT_DELAYS is a TEST-ONLY escape so the
+        // CI interop harness can run the hold in seconds; production
+        // deployments must not set it.
+        let off_delay_secs = if std::env::var_os("WOHL_PRESENCE_ALLOW_SHORT_DELAYS").is_some() {
+            off_delay_secs.max(1)
+        } else {
+            off_delay_secs
+                .max(*OFF_DELAY_RANGE_SECS.start())
+                .min(*OFF_DELAY_RANGE_SECS.end())
+        };
         Ok(Some(Self {
             url,
             input,
