@@ -208,9 +208,8 @@ impl HoldMachine {
     /// Advance time. Returns the state to send downstream now, if any
     /// (an expired hold's Off, or a heartbeat re-send).
     pub fn tick(&mut self, now: u64) -> Option<bool> {
-        if let Some(t) = self.pending_off_at
-            && now >= t
-        {
+        // No let-chain: the MSRV toolchain (1.87) predates their stabilization.
+        if self.pending_off_at.is_some_and(|t| now >= t) {
             self.pending_off_at = None;
             self.last_sent_at = Some(now);
             return Some(false);
@@ -403,9 +402,8 @@ pub fn spawn_worker(
                         retry_at = 0;
                     }
                 }
-                if let Some(state) = unsent
-                    && now >= retry_at
-                {
+                // No let-chain: the MSRV toolchain (1.87) predates their stabilization.
+                if let (Some(state), true) = (unsent, now >= retry_at) {
                     match actuator.send(state) {
                         Ok(()) => {
                             log::info!(
