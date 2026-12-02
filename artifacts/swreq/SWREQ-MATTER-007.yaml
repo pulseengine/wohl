@@ -1,0 +1,39 @@
+artifacts:
+  - id: SWREQ-MATTER-007
+    type: sw-req
+    title: "MATTER-P07: actuator state heartbeat and fail-soft error path"
+    status: approved
+    description: >
+      The bridge shall re-send the presence endpoint's current commanded
+      state to the downstream automation input periodically (every 10
+      minutes), not only on edges, so a downstream state changed outside
+      the bridge (manual override, controller restart) converges back to
+      the commanded state within one heartbeat period.
+
+      A failed downstream call — authentication error, timeout,
+      connection refusal — shall be logged and retried with backoff. A
+      failure shall never terminate the bridge process, never block
+      Matter command processing, and never drop the commanded state (the
+      next heartbeat re-sends it).
+
+      The downstream endpoint address, target input name and credentials
+      shall be read only from owner-provisioned runtime configuration on
+      the hub host and shall never appear in the repository, logs at
+      default verbosity, or generated artifacts.
+    tags: [matter, bridge, actuator, heartbeat, robustness]
+    fields:
+      req-type: functional
+      priority: should
+      verification-criteria: >
+        Matter interop CI with a local stub HTTP server and test-scaled
+        heartbeat: (1) after a forced downstream mismatch (stub state
+        flipped out-of-band), the stub returns to the commanded state
+        within one heartbeat period (red control: a heartbeat that never
+        fires fails the run); (2) with the stub returning 401 and then
+        recovering, the bridge process stays alive, continues answering
+        Matter commands, and the state lands downstream after recovery;
+        (3) a repo scan finds no downstream address or credential
+        literal in source, config templates, or generated files.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-006

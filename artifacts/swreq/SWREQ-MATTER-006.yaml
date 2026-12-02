@@ -1,0 +1,36 @@
+artifacts:
+  - id: SWREQ-MATTER-006
+    type: sw-req
+    title: "MATTER-P06: controllable bridged endpoint with asymmetric off-delay hold"
+    status: approved
+    description: >
+      The hub bridge shall expose one controllable Matter bridged
+      endpoint (On/Off Plug-in Unit). An On command from a commissioned
+      controller shall be forwarded to the downstream automation input
+      immediately and shall cancel any pending off-delay. An Off command
+      shall start a configurable off-delay (default 45 minutes,
+      configurable 30-60 minutes) and shall be forwarded only when the
+      delay expires without an intervening On. The endpoint's OnOff
+      attribute shall report the commanded state (the controller's
+      intent), and subscribed controllers shall receive the attribute
+      update on every accepted command.
+
+      Rationale: the endpoint models presence. Presence beginning must
+      act at once; presence ending must mean "no presence for the
+      configured delay", not an instant reaction to a brief absence.
+    tags: [matter, bridge, actuator, presence, hold]
+    fields:
+      req-type: functional
+      priority: should
+      verification-criteria: >
+        Matter interop CI (chip-tool against the hub with the actuator
+        pointed at a local stub HTTP server): (1) chip-tool On produces
+        exactly one downstream On call within the forwarding budget;
+        (2) chip-tool Off with a test-scaled hold produces NO downstream
+        call before the hold expires and one Off call after it;
+        (3) chip-tool Off followed by On inside the hold produces no
+        downstream Off call (red control: a hold that does not suppress
+        fails the run).
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-006
