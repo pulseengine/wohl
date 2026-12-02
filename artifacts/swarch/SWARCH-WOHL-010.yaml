@@ -1,0 +1,53 @@
+artifacts:
+  - id: SWARCH-WOHL-010
+    type: sw-arch-component
+    title: "Design decision: presence lane — controllable bridged endpoint drives a downstream automation input"
+    status: approved
+    description: >
+      DESIGN DECISION (2026-12-01, wohl#128). The bridge gains its first
+      CONTROLLABLE bridged endpoint (Matter On/Off Plug-in Unit) beside
+      the existing read-only sensor endpoints, and a new outbound
+      actuator path: OnOff commands from a commissioned controller drive
+      an HTTP call to one input of a downstream building-automation
+      controller on the same LAN.
+
+      Chosen — Option A: the hub bridge mediates. A presence hold
+      controller consumes the endpoint's OnOff commands and applies an
+      asymmetric hold (On forwards immediately and cancels any pending
+      hold; Off forwards only after a configurable off-delay, default 45
+      minutes, 30-60 range), then a dedicated HTTP actuator thread
+      performs the downstream call. A 10-minute state heartbeat re-sends
+      the current state even without an edge, so a forced or drifted
+      downstream state is repaired within one heartbeat period.
+
+      Rejected — Option B: the smart-home ecosystem automates the
+      downstream controller directly (no wohl involvement). The
+      downstream controller has no Matter inlet, the ecosystem's own
+      automations cannot express the asymmetric hold, and the call would
+      bypass wohl's supervision and logging.
+
+      Boundary rules:
+        - The verified monitor / dispatcher line is untouched; the whole
+          lane lives on the hub bridge side, per SWARCH-WOHL-006.
+        - The downstream endpoint address, target input name and
+          credentials live ONLY in owner-provisioned runtime
+          configuration (mode 0600) on the hub host — never in this
+          repository, its issues, or generated artifacts.
+        - The actuator is fail-soft: a failed call (auth error, timeout,
+          refusal) is logged and retried with backoff; it never crashes
+          the bridge and never blocks the hold controller.
+    tags: [architecture, decision, matter, bridge, actuator, presence]
+    fields:
+      interfaces:
+        provided:
+          - "Matter bridged On/Off Plug-in Unit endpoint — controllable from commissioned controllers"
+        required:
+          - "HTTP GET to one downstream building-automation input (LAN, runtime-configured)"
+      concurrency: "hold controller (hybrid: command events + 1-min tick) and HTTP actuator (sporadic) run as bridge threads outside the verified monitor scheduler"
+    links:
+      - type: allocated-from
+        target: SWREQ-MATTER-006
+      - type: allocated-from
+        target: SWREQ-MATTER-007
+      - type: refines
+        target: SWARCH-WOHL-006

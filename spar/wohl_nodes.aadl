@@ -188,6 +188,10 @@ public
       matter_lan_in: in event data port Wohl_Matter::MatterMessage;
       matter_lan_out: out event data port Wohl_Matter::MatterMessage;
       mdns_announce_out: out event data port;
+      -- Outbound building-automation calls (presence lane): HTTP
+      -- requests from the bridge's actuator to a downstream controller
+      -- input on the same LAN.
+      actuator_http_out: out event data port Wohl_Matter::ActuatorRequest;
   end HubNode;
 
   -- HubNode.RPi — budget/fanless: Raspberry Pi 4/5, Kiln WASM runtime.
@@ -214,6 +218,7 @@ public
       c_matter_in: port matter_lan_in -> matter.message_in;
       c_matter_out: port matter.message_out -> matter_lan_out;
       c_mdns_out: port matter.announce_out -> mdns_announce_out;
+      c_actuator_out: port matter.actuator_out -> actuator_http_out;
     properties
       Actual_Processor_Binding => (reference (cpu)) applies to monitors.router;
       Actual_Processor_Binding => (reference (cpu)) applies to monitors.water_mon;
@@ -228,6 +233,8 @@ public
       Actual_Processor_Binding => (reference (cpu)) applies to matter.commissioning;
       Actual_Processor_Binding => (reference (cpu)) applies to matter.publisher;
       Actual_Processor_Binding => (reference (cpu)) applies to matter.persistor;
+      Actual_Processor_Binding => (reference (cpu)) applies to matter.presence_hold;
+      Actual_Processor_Binding => (reference (cpu)) applies to matter.http_actuator;
       Actual_Memory_Binding => (reference (ram)) applies to monitors;
       Actual_Memory_Binding => (reference (ram)) applies to ota;
       Actual_Memory_Binding => (reference (ram)) applies to matter;
@@ -255,6 +262,7 @@ public
       c_matter_in: port matter_lan_in -> matter.message_in;
       c_matter_out: port matter.message_out -> matter_lan_out;
       c_mdns_out: port matter.announce_out -> mdns_announce_out;
+      c_actuator_out: port matter.actuator_out -> actuator_http_out;
     properties
       Actual_Processor_Binding => (reference (cpu)) applies to monitors.router;
       Actual_Processor_Binding => (reference (cpu)) applies to monitors.water_mon;
@@ -269,6 +277,8 @@ public
       Actual_Processor_Binding => (reference (cpu)) applies to matter.commissioning;
       Actual_Processor_Binding => (reference (cpu)) applies to matter.publisher;
       Actual_Processor_Binding => (reference (cpu)) applies to matter.persistor;
+      Actual_Processor_Binding => (reference (cpu)) applies to matter.presence_hold;
+      Actual_Processor_Binding => (reference (cpu)) applies to matter.http_actuator;
       Actual_Memory_Binding => (reference (ram)) applies to monitors;
       Actual_Memory_Binding => (reference (ram)) applies to ota;
       Actual_Memory_Binding => (reference (ram)) applies to matter;

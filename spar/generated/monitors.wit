@@ -1,18 +1,28 @@
 // Generated from AADL process: Wohl_Firmware::monitors
-package wohl_firmware:monitors;
+package wohl-firmware:monitors;
 
 interface monitors-ports {
-    on-packet_in: func() -> option<sensorpacket>;
-    emit-notification_out: func(val: bytes);
+    type sensor-packet = list<u8>;
+
+    on-packet-in: func() -> option<sensor-packet>;
+    emit-notification-out: func(val: list<u8>);
 }
 
 world monitors-world {
     import monitors-ports;
-    export router: func();
-    export water_mon: func();
-    export temp_mon: func();
-    export air_mon: func();
-    export door_mon: func();
-    export power_mon: func();
-    export dispatcher: func();
+    export router-initialize: func();
+    export router-compute: func();
+    export router-finalize: func();
+    export water-mon-initialize: func();
+    export water-mon-compute: func();
+    export water-mon-finalize: func();
+    export temp-mon-compute: func();
+    export air-mon-compute: func();
+    export door-mon-initialize: func();
+    export door-mon-compute: func();
+    export door-mon-finalize: func();
+    export power-mon-compute: func();
+    export dispatcher-initialize: func();
+    export dispatcher-compute: func();
+    export dispatcher-finalize: func();
 }

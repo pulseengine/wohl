@@ -1,0 +1,22 @@
+// Generated from AADL process: Wohl_Firmware::fw
+package wohl-firmware:kitchenzuair-fw;
+
+interface kitchenzuair-fw-ports {
+    type attestation-report = list<u8>;
+    type firmware-image = list<u8>;
+    type sensor-packet = list<u8>;
+
+    co2-in: func() -> list<u8>;
+    pm-in: func() -> list<u8>;
+    emit-packet-out: func(val: sensor-packet);
+    on-image-in: func() -> option<firmware-image>;
+    emit-attest-out: func(val: attestation-report);
+}
+
+world kitchenzuair-fw-world {
+    import kitchenzuair-fw-ports;
+    export firmware-compute: func();
+    export bootloader-initialize: func();
+    export bootloader-compute: func();
+    export bootloader-finalize: func();
+}

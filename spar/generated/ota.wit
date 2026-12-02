@@ -1,13 +1,18 @@
 // Generated from AADL process: Wohl_Firmware::ota
-package wohl_firmware:ota;
+package wohl-firmware:ota;
 
 interface ota-ports {
-    on-manifest_in: func() -> option<bytes>;
-    emit-image_out: func(val: firmwareimage);
-    on-attest_in: func() -> option<attestationreport>;
+    type attestation-report = list<u8>;
+    type firmware-image = list<u8>;
+
+    on-manifest-in: func() -> option<list<u8>>;
+    emit-image-out: func(val: firmware-image);
+    on-attest-in: func() -> option<attestation-report>;
 }
 
 world ota-world {
     import ota-ports;
-    export mgr: func();
+    export mgr-initialize: func();
+    export mgr-compute: func();
+    export mgr-finalize: func();
 }

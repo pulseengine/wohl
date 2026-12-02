@@ -1,0 +1,23 @@
+// Generated from AADL process: Wohl_Firmware::fw
+package wohl-firmware:doorzuback-fw;
+
+interface doorzuback-fw-ports {
+    type attestation-report = list<u8>;
+    type firmware-image = list<u8>;
+    type sensor-packet = list<u8>;
+
+    on-reed-in: func() -> option<list<u8>>;
+    emit-packet-out: func(val: sensor-packet);
+    on-image-in: func() -> option<firmware-image>;
+    emit-attest-out: func(val: attestation-report);
+}
+
+world doorzuback-fw-world {
+    import doorzuback-fw-ports;
+    export firmware-initialize: func();
+    export firmware-compute: func();
+    export firmware-finalize: func();
+    export bootloader-initialize: func();
+    export bootloader-compute: func();
+    export bootloader-finalize: func();
+}
