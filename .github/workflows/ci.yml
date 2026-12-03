@@ -827,23 +827,42 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.87.0"
+          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: wohl
-      - name: Ledger check (set-equal against baseline.tsv)
+      - name: Install wasmtime (pinned, checksummed)
+        env:
+          WASMTIME_VERSION: v50.0.1
+          WASMTIME_SHA256: 685466455dd42a14774a86c36c8f2e45cbb9bd6d92a850139315df60a75498a5
+        run: |
+          set -euo pipefail
+          curl -fsSLo /tmp/wasmtime.tar.xz \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/$WASMTIME_VERSION/wasmtime-$WASMTIME_VERSION-x86_64-linux.tar.xz"
+          echo "$WASMTIME_SHA256  /tmp/wasmtime.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/wasmtime.tar.xz -C /tmp
+          sudo mv "/tmp/wasmtime-$WASMTIME_VERSION-x86_64-linux/wasmtime" /usr/local/bin/wasmtime
+          wasmtime --version
+      - name: Build the ledger as a WASI component (wasm32-wasip2)
         working-directory: wohl
-        run: cargo run -q -p trust-escape-ledger
+        run: cargo build -q --release -p trust-escape-ledger --target wasm32-wasip2
+      - name: Ledger check on wasmtime (set-equal against baseline.tsv)
+        # "Run what we build": the ledger is our own tool running as a Wasm
+        # component on the engine the project targets (owner decision
+        # 2026-11-27; kiln becomes an advisory runner after kiln#480).
+        working-directory: wohl
+        run: wasmtime run --dir . target/wasm32-wasip2/release/trust-escape-ledger.wasm
       - name: Red control (a planted assume must turn the check red)
         working-directory: wohl
         run: |
           set -euo pipefail
           printf 'fn planted() { kani::assume(1 > 0); }\n' > crates/wohl-leak/plain/src/scratch_control.rs
-          if cargo run -q -p trust-escape-ledger; then
+          if wasmtime run --dir . target/wasm32-wasip2/release/trust-escape-ledger.wasm; then
             echo "::error::red control failed: planted kani::assume did not fail the ledger check"
             exit 1
           fi
           rm crates/wohl-leak/plain/src/scratch_control.rs
-          cargo run -q -p trust-escape-ledger
+          wasmtime run --dir . target/wasm32-wasip2/release/trust-escape-ledger.wasm
 
   script-portability:
     name: Script portability (shellcheck + Python 3.9 floor)
