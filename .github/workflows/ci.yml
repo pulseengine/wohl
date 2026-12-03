@@ -698,34 +698,106 @@ jobs:
           sudo systemctl start avahi-daemon || sudo service avahi-daemon start || true
           sudo snap install chip-tool
           chip-tool --version || /snap/bin/chip-tool --version || true
-      - name: Build the commissionable device
+      - name: Build the commissionable device + presence stub
         working-directory: wohl
-        run: cargo build -p wohl-matter-bridge --features rs-matter-backend --example matter-device
-      - name: Interop — chip-tool commissions the hub + reads BooleanState
+        run: |
+          cargo build -p wohl-matter-bridge --features rs-matter-backend --example matter-device
+          cargo build -p wohl-matter-bridge --example presence-stub
+      - name: Interop — chip-tool commissions, reads BooleanState, drives the presence lane
         working-directory: wohl
         run: |
           set -uo pipefail
           CT=$(command -v chip-tool || echo /snap/bin/chip-tool)
           echo "chip-tool: $CT"
+
+          # Stub downstream controller on loopback (SWREQ-MATTER-006/-007
+          # verification criteria). Test-scaled timings: hold 8 s,
+          # heartbeat 5 s, actuator backoff starts at 2 s.
+          ./target/debug/examples/presence-stub > stub.out 2> stub.err &
+          STUB=$!
+          for _ in $(seq 20); do grep -q '^LISTENING' stub.out && break; sleep 0.5; done
+          PORT=$(awk '/^LISTENING/{print $2}' stub.out)
+          if [ -z "$PORT" ]; then echo "::error::presence stub never bound"; cat stub.err; exit 1; fi
+          echo "stub pid=$STUB port=$PORT"
+          state() { curl -sf "http://127.0.0.1:$PORT/state"; }
+          # Poll $1 seconds for stub state $2; fail the job otherwise.
+          await_state() {
+            for _ in $(seq "$1"); do [ "$(state)" = "$2" ] && return 0; sleep 1; done
+            echo "::error::stub state is '$(state)', expected '$2' within $1 s"
+            return 1
+          }
+
+          PRESENCE_CONF=$(mktemp)
+          printf 'url = http://127.0.0.1:%s\ninput = VI_Test\noff_delay_secs = 8\nheartbeat_secs = 5\n' "$PORT" > "$PRESENCE_CONF"
+
           STATE=$(mktemp -d)
-          WOHL_MATTER_STATE_DIR="$STATE" ./target/debug/examples/matter-device > device.log 2>&1 &
+          WOHL_MATTER_STATE_DIR="$STATE" \
+          WOHL_PRESENCE_CONFIG="$PRESENCE_CONF" \
+          WOHL_PRESENCE_ALLOW_SHORT_DELAYS=1 \
+            ./target/debug/examples/matter-device > device.log 2>&1 &
           DEV=$!
           echo "device pid=$DEV; waiting for it to advertise…"
           sleep 10
           echo "::group::device.log"; cat device.log; echo "::endgroup::"
           if ! kill -0 "$DEV" 2>/dev/null; then echo "::error::device exited early"; exit 1; fi
+
           echo "::group::commission (pairing onnetwork node=1 pin=20202021)"
           sudo "$CT" pairing onnetwork 1 20202021 --bypass-attestation-verifier true 2>&1 | tee pair.log
           PR=${PIPESTATUS[0]}
           echo "::endgroup::"
-          if [ "$PR" -ne 0 ]; then echo "::error::commissioning FAILED (exit $PR)"; echo "---device.log---"; cat device.log; kill "$DEV" 2>/dev/null; exit 1; fi
+          if [ "$PR" -ne 0 ]; then echo "::error::commissioning FAILED (exit $PR)"; echo "---device.log---"; cat device.log; kill "$DEV" "$STUB" 2>/dev/null; exit 1; fi
+
           echo "::group::read booleanstate state-value node=1 endpoint=1"
           sudo "$CT" booleanstate read state-value 1 1 2>&1 | tee read.log
           RR=${PIPESTATUS[0]}
           echo "::endgroup::"
-          kill "$DEV" 2>/dev/null || true
-          if [ "$RR" -ne 0 ]; then echo "::error::attribute read FAILED (exit $RR)"; cat device.log; exit 1; fi
-          echo "INTEROP-OK: chip-tool commissioned the hub and read BooleanState::StateValue"
+          if [ "$RR" -ne 0 ]; then echo "::error::attribute read FAILED (exit $RR)"; cat device.log; kill "$DEV" "$STUB" 2>/dev/null; exit 1; fi
+
+          fail() { echo "::error::$1"; echo "---device.log---"; tail -50 device.log; echo "---stub.err---"; tail -20 stub.err; kill "$DEV" "$STUB" 2>/dev/null; exit 1; }
+
+          # Boot alignment: the first heartbeat sends the initial Off.
+          await_state 15 Off || fail "boot heartbeat never aligned the stub to Off (SWREQ-MATTER-007)"
+
+          echo "::group::presence: On forwards immediately (SWREQ-MATTER-006)"
+          sudo "$CT" onoff on 1 2 2>&1 | tail -3
+          [ "${PIPESTATUS[0]}" -eq 0 ] || fail "chip-tool onoff on failed"
+          await_state 5 On || fail "On did not reach the stub within 5 s"
+          echo "::endgroup::"
+
+          echo "::group::presence: hold suppresses Off, then forwards (red control)"
+          sudo "$CT" onoff off 1 2 2>&1 | tail -3
+          [ "${PIPESTATUS[0]}" -eq 0 ] || fail "chip-tool onoff off failed"
+          sleep 4
+          [ "$(state)" = "On" ] || fail "hold FAILED to suppress: stub went '$(state)' before the 8 s hold expired"
+          await_state 12 Off || fail "held Off never reached the stub after expiry"
+          echo "::endgroup::"
+
+          echo "::group::presence: On during the hold cancels it (SWREQ-MATTER-006)"
+          sudo "$CT" onoff on 1 2 > /dev/null 2>&1
+          await_state 5 On || fail "On after Off did not reach the stub"
+          sudo "$CT" onoff off 1 2 > /dev/null 2>&1
+          sleep 2
+          sudo "$CT" onoff on 1 2 > /dev/null 2>&1
+          sleep 10
+          [ "$(state)" = "On" ] || fail "cancelled hold still sent Off (state '$(state)')"
+          echo "::endgroup::"
+
+          echo "::group::presence: heartbeat repairs a forced mismatch (red control, SWREQ-MATTER-007)"
+          curl -sf "http://127.0.0.1:$PORT/force/Off" > /dev/null
+          await_state 12 On || fail "forced mismatch NOT repaired within one heartbeat period"
+          echo "::endgroup::"
+
+          echo "::group::presence: fail-soft on 401 (SWREQ-MATTER-007)"
+          curl -sf "http://127.0.0.1:$PORT/fail/2" > /dev/null
+          curl -sf "http://127.0.0.1:$PORT/force/Off" > /dev/null
+          # The next two heartbeat/retry sends 401; the bridge must stay
+          # alive and land the state after the window clears.
+          await_state 25 On || fail "state never landed after the armed 401s cleared"
+          kill -0 "$DEV" 2>/dev/null || fail "device DIED on actuator 401s"
+          echo "::endgroup::"
+
+          kill "$DEV" "$STUB" 2>/dev/null || true
+          echo "INTEROP-OK: commissioning, BooleanState read, presence On/Off+hold+cancel, heartbeat repair, fail-soft 401"
 
   # Committed scripts get run on macOS, where /bin/bash is 3.2 and
   # /usr/bin/python3 is 3.9, while every other job here runs newer tools, so
