@@ -2,7 +2,7 @@ artifacts:
   - id: SWREQ-MATTER-006
     type: sw-req
     title: "MATTER-P06: controllable bridged endpoint with asymmetric off-delay hold"
-    status: approved
+    status: verified
     description: >
       The hub bridge shall expose one controllable Matter bridged
       endpoint (On/Off Plug-in Unit). An On command from a commissioned
