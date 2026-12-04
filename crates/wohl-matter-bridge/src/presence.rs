@@ -50,6 +50,11 @@ pub struct PresenceConfig {
     /// Optional HTTP Basic credentials.
     pub user: Option<String>,
     pub pass: Option<String>,
+    /// Optional second input pulsed after every successful state send,
+    /// for a downstream liveness watchdog (SWREQ-MATTER-008): no pulse
+    /// for the downstream's watchdog window means the bridge (or its
+    /// path) is dead, and the downstream falls back to present.
+    pub hb_input: Option<String>,
     pub off_delay_secs: u64,
     pub heartbeat_secs: u64,
 }
@@ -80,6 +85,7 @@ impl PresenceConfig {
         let mut input = None;
         let mut user = None;
         let mut pass = None;
+        let mut hb_input = None;
         let mut off_delay_secs = DEFAULT_OFF_DELAY_SECS;
         let mut heartbeat_secs = DEFAULT_HEARTBEAT_SECS;
         for (n, line) in text.lines().enumerate() {
@@ -99,6 +105,7 @@ impl PresenceConfig {
                 "input" => input = Some(v),
                 "user" => user = Some(v),
                 "pass" => pass = Some(v),
+                "hb_input" => hb_input = Some(v),
                 "off_delay_secs" => {
                     off_delay_secs = v.parse().map_err(|_| {
                         format!("presence config line {}: bad off_delay_secs", n + 1)
@@ -140,6 +147,7 @@ impl PresenceConfig {
             input,
             user,
             pass,
+            hb_input,
             off_delay_secs,
             heartbeat_secs: heartbeat_secs.max(1),
         }))
@@ -156,9 +164,17 @@ impl PresenceConfig {
 
 /// Pure hold state machine. Times are seconds on the caller's
 /// monotonic clock; the machine never reads a clock itself.
+///
+/// Before the first command the presence state is UNKNOWN, and unknown
+/// defaults to present (SWREQ-MATTER-008, owner decision 2026-12-04):
+/// the downstream rooms must heat on their normal schedule rather than
+/// stay in eco on data the bridge does not have. Only a real command
+/// may ever assert "away".
 #[derive(Debug)]
 pub struct HoldMachine {
-    commanded: bool,
+    /// `None` until the first Matter command after boot: presence
+    /// unknown. Unknown targets present; it never asserts away.
+    commanded: Option<bool>,
     pending_off_at: Option<u64>,
     last_sent_at: Option<u64>,
     off_delay_secs: u64,
@@ -168,7 +184,7 @@ pub struct HoldMachine {
 impl HoldMachine {
     pub fn new(off_delay_secs: u64, heartbeat_secs: u64) -> Self {
         Self {
-            commanded: false,
+            commanded: None,
             pending_off_at: None,
             last_sent_at: None,
             off_delay_secs,
@@ -177,27 +193,29 @@ impl HoldMachine {
     }
 
     /// The state the downstream input should currently hold: on while
-    /// commanded on, and still on while an off-delay is pending.
+    /// commanded on, still on while an off-delay is pending, and on
+    /// while presence is unknown (present-by-default).
     pub fn target(&self) -> bool {
-        self.commanded || self.pending_off_at.is_some()
+        self.commanded.unwrap_or(true) || self.pending_off_at.is_some()
     }
 
-    /// The commanded (Matter-visible) state.
+    /// The commanded (Matter-visible) state. Unknown reads as on, the
+    /// same present-by-default the downstream target uses.
     pub fn commanded(&self) -> bool {
-        self.commanded
+        self.commanded.unwrap_or(true)
     }
 
     /// Apply an accepted OnOff command. Returns the state to send
     /// downstream now, if any.
     pub fn command(&mut self, on: bool, now: u64) -> Option<bool> {
         if on {
-            self.commanded = true;
+            self.commanded = Some(true);
             self.pending_off_at = None;
             self.last_sent_at = Some(now);
             Some(true)
         } else {
             let was_on_downstream = self.target();
-            self.commanded = false;
+            self.commanded = Some(false);
             if was_on_downstream {
                 self.pending_off_at = Some(now + self.off_delay_secs);
             }
@@ -240,6 +258,14 @@ pub trait Actuator: Send {
     /// Drive the downstream input to `on`. An `Err` is logged and
     /// retried by the worker; it must not panic.
     fn send(&self, on: bool) -> Result<(), String>;
+
+    /// Pulse the liveness watchdog input, if one is configured
+    /// (SWREQ-MATTER-008). Best-effort: the worker logs an `Err` but
+    /// never retries it — a missing pulse makes the downstream
+    /// watchdog fall back to present, which is the safe direction.
+    fn pulse(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Blocking HTTP GET actuator:
@@ -255,8 +281,9 @@ impl HttpActuator {
     }
 }
 
-impl Actuator for HttpActuator {
-    fn send(&self, on: bool) -> Result<(), String> {
+impl HttpActuator {
+    /// One blocking GET `{base_path}/dev/sps/io/{input}/{cmd}`.
+    fn get_io(&self, input: &str, cmd: &str) -> Result<(), String> {
         let c = &self.config;
         let rest = c
             .url
@@ -271,11 +298,7 @@ impl Actuator for HttpActuator {
         } else {
             format!("{host_port}:80")
         };
-        let path = format!(
-            "{base_path}/dev/sps/io/{}/{}",
-            c.input,
-            if on { "On" } else { "Off" }
-        );
+        let path = format!("{base_path}/dev/sps/io/{input}/{cmd}");
 
         let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host_port}\r\n");
         if let (Some(u), Some(p)) = (&c.user, &c.pass) {
@@ -312,6 +335,23 @@ impl Actuator for HttpActuator {
             Ok(())
         } else {
             Err(format!("downstream answered HTTP {code}"))
+        }
+    }
+}
+
+impl Actuator for HttpActuator {
+    fn send(&self, on: bool) -> Result<(), String> {
+        let input = self.config.input.clone();
+        self.get_io(&input, if on { "On" } else { "Off" })
+    }
+
+    fn pulse(&self) -> Result<(), String> {
+        match &self.config.hb_input {
+            Some(hb) => {
+                let hb = hb.clone();
+                self.get_io(&hb, "Pulse")
+            }
+            None => Ok(()),
         }
     }
 }
@@ -412,6 +452,12 @@ pub fn spawn_worker(
                             );
                             unsent = None;
                             attempts = 0;
+                            // Liveness pulse for the downstream watchdog
+                            // (SWREQ-MATTER-008): best-effort, no retry —
+                            // a missing pulse fails toward present.
+                            if let Err(e) = actuator.pulse() {
+                                log::warn!("[wohl-presence] watchdog pulse failed: {e}");
+                            }
                         }
                         Err(e) => {
                             attempts = attempts.saturating_add(1);
@@ -501,11 +547,42 @@ mod tests {
     #[test]
     fn off_when_already_off_downstream_starts_no_hold() {
         let mut m = machine();
-        assert_eq!(m.command(false, 5), None);
+        // Establish a KNOWN off: command Off (from unknown-present this
+        // starts a hold) and let the hold expire.
+        m.command(false, 0);
+        assert_eq!(first_off(&mut m, 1, DELAY + BEAT), Some(DELAY));
         assert!(!m.target());
-        // No hold pending: the next tick is a heartbeat, sending Off
-        // (the current target), not a hold expiry.
-        assert_eq!(m.tick(6), Some(false));
+        // A second Off on a known-off downstream starts no new hold:
+        // the next tick is a heartbeat re-sending Off, not an expiry.
+        assert_eq!(m.command(false, DELAY + 5), None);
+        assert_eq!(m.next_wake_in(DELAY + 5), BEAT - 5, "heartbeat, no hold");
+    }
+
+    // rivet: verifies SWREQ-MATTER-008
+    #[test]
+    fn unknown_presence_targets_present() {
+        let m = machine();
+        assert!(m.target(), "no data yet: present-by-default");
+        assert!(m.commanded(), "Matter-visible state reads on, not away");
+    }
+
+    // rivet: verifies SWREQ-MATTER-008
+    #[test]
+    fn unknown_presence_never_sends_away() {
+        let mut m = machine();
+        // Scan a long unknown period: every emitted state is On.
+        assert_eq!(first_off(&mut m, 0, 4 * BEAT), None);
+    }
+
+    // rivet: verifies SWREQ-MATTER-008
+    #[test]
+    fn first_off_command_from_unknown_gets_the_hold() {
+        let mut m = machine();
+        // Unknown counts as present downstream, so the first Off is an
+        // away edge and must honor the off-delay, not drop eco at once.
+        assert_eq!(m.command(false, 7), None);
+        assert!(m.target(), "hold keeps downstream on");
+        assert_eq!(first_off(&mut m, 8, 7 + DELAY + BEAT), Some(7 + DELAY));
     }
 
     // rivet: verifies SWREQ-MATTER-007
@@ -530,11 +607,14 @@ mod tests {
     }
 
     // rivet: verifies SWREQ-MATTER-007
+    // rivet: verifies SWREQ-MATTER-008
     #[test]
     fn first_tick_sends_initial_state() {
         let mut m = machine();
-        // Nothing ever sent: the first tick aligns downstream at boot.
-        assert_eq!(m.tick(0), Some(false));
+        // Nothing ever sent and no data yet: the first tick aligns
+        // downstream at boot to PRESENT, never to away (a restart while
+        // the input was Off must not latch the rooms in eco).
+        assert_eq!(m.tick(0), Some(true));
     }
 
     #[test]
@@ -570,7 +650,30 @@ mod tests {
             "60s clamps up to the 30-min floor"
         );
         assert_eq!(c.heartbeat_secs, 5);
+        assert_eq!(c.hb_input, None, "hb_input is optional");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    // rivet: verifies SWREQ-MATTER-008
+    #[test]
+    fn config_hb_input_parses_and_pulse_is_noop_without_it() {
+        let dir = std::env::temp_dir().join("wohl-presence-test-config3");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("presence.conf");
+        std::fs::write(
+            &path,
+            "url = http://127.0.0.1:9\ninput = VI_Test\nhb_input = VI_TestHB\n",
+        )
+        .unwrap();
+        let c = PresenceConfig::load(&path).unwrap().unwrap();
+        assert_eq!(c.hb_input.as_deref(), Some("VI_TestHB"));
+        std::fs::remove_file(&path).unwrap();
+
+        // Without hb_input a pulse is Ok(()) and makes no network call
+        // (port 9 would refuse; Ok proves it never connected).
+        let mut no_hb = c.clone();
+        no_hb.hb_input = None;
+        assert_eq!(HttpActuator::new(no_hb).pulse(), Ok(()));
     }
 
     #[test]
@@ -604,11 +707,18 @@ mod tests {
             input: "secret-input".into(),
             user: Some("secret-user".into()),
             pass: Some("secret-pass".into()),
+            hb_input: Some("secret-hb".into()),
             off_delay_secs: DEFAULT_OFF_DELAY_SECS,
             heartbeat_secs: DEFAULT_HEARTBEAT_SECS,
         };
         let s = format!("{c:?}");
-        for leak in ["secret-host", "secret-input", "secret-user", "secret-pass"] {
+        for leak in [
+            "secret-host",
+            "secret-input",
+            "secret-user",
+            "secret-pass",
+            "secret-hb",
+        ] {
             assert!(!s.contains(leak), "Debug output leaked {leak}: {s}");
         }
     }

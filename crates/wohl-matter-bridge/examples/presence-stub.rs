@@ -10,8 +10,11 @@
 //!   - `/dev/sps/io/<input>/On` | `.../Off` — the actuator's call;
 //!     records the state and bumps the call counter. Answers 401
 //!     while a failure window (`/fail/<n>`) is armed.
+//!   - `/dev/sps/io/<input>/Pulse` — the liveness watchdog pulse
+//!     (SWREQ-MATTER-008); bumps the pulse counter only.
 //!   - `/state` — current recorded state: `On`, `Off` or `none`.
 //!   - `/count` — number of actuator calls accepted so far.
+//!   - `/pulses` — number of watchdog pulses received so far.
 //!   - `/force/On` | `/force/Off` — set the state out-of-band WITHOUT
 //!     counting, simulating a manual override; the heartbeat red
 //!     control asserts the bridge repairs this within one period.
@@ -45,6 +48,7 @@ fn main() -> std::io::Result<()> {
 
     let mut state: Option<bool> = None;
     let mut count: u64 = 0;
+    let mut pulses: u64 = 0;
     let mut fail_next: u64 = 0;
 
     for stream in listener.incoming() {
@@ -60,6 +64,11 @@ fn main() -> std::io::Result<()> {
         eprintln!("[stub] {}", path);
 
         if let Some(rest) = path.strip_prefix("/dev/sps/io/") {
+            if rest.ends_with("/Pulse") {
+                pulses += 1;
+                respond(&mut stream, 200, "OK", "pulsed");
+                continue;
+            }
             let on = match rest.rsplit_once('/').map(|(_, s)| s) {
                 Some("On") => Some(true),
                 Some("Off") => Some(false),
@@ -87,6 +96,8 @@ fn main() -> std::io::Result<()> {
             respond(&mut stream, 200, "OK", body);
         } else if path == "/count" {
             respond(&mut stream, 200, "OK", &count.to_string());
+        } else if path == "/pulses" {
+            respond(&mut stream, 200, "OK", &pulses.to_string());
         } else if path == "/force/On" {
             state = Some(true);
             respond(&mut stream, 200, "OK", "forced On");
