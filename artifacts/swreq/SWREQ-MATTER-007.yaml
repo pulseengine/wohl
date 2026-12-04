@@ -2,7 +2,7 @@ artifacts:
   - id: SWREQ-MATTER-007
     type: sw-req
     title: "MATTER-P07: actuator state heartbeat and fail-soft error path"
-    status: approved
+    status: verified
     description: >
       The bridge shall re-send the presence endpoint's current commanded
       state to the downstream automation input periodically (every 10
