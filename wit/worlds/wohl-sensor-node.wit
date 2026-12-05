@@ -9,6 +9,7 @@ package pulseengine:wohl-sensor-node@0.1.0;
 /// Each sensor node is a single WASM component that exports
 /// typed sensor streams.
 world sensor-node-temp-humidity {
+    use pulseengine:wohl-sensors/sensors.{temperature, humidity};
     import pulseengine:relay-time/time;
 
     /// Produces temperature + humidity readings.
@@ -17,6 +18,7 @@ world sensor-node-temp-humidity {
 }
 
 world sensor-node-water {
+    use pulseengine:wohl-sensors/sensors.{water-event};
     import pulseengine:relay-time/time;
 
     /// Produces water detection events.
@@ -24,10 +26,9 @@ world sensor-node-water {
 }
 
 world sensor-node-air {
+    use pulseengine:wohl-sensors/sensors.{air-quality as air-quality-reading};
     import pulseengine:relay-time/time;
 
     /// Produces air quality readings.
     export read-air: func() -> stream<air-quality-reading>;
 }
-
-use pulseengine:wohl-sensors/sensors.{temperature, humidity, water-event, air-quality as air-quality-reading};
