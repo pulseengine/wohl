@@ -7,6 +7,9 @@ package pulseengine:wohl-power-meter@0.1.0;
 ///
 /// Uses Relay Housekeeping for aggregation.
 world power-meter {
+    use pulseengine:wohl-sensors/sensors.{power-reading};
+    use pulseengine:wohl-actuators/actuators.{alert};
+    use pulseengine:relay-common-types/types.{table-update};
     import pulseengine:wohl-sensors/sensors;
     import pulseengine:relay-events/events;
 
@@ -15,7 +18,3 @@ world power-meter {
         config: stream<table-update>,
     ) -> stream<alert>;
 }
-
-use pulseengine:wohl-sensors/sensors.{power-reading};
-use pulseengine:wohl-actuators/actuators.{alert};
-use pulseengine:relay-common-types/types.{table-update};

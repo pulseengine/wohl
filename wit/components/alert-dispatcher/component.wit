@@ -11,6 +11,23 @@ package pulseengine:wohl-alert-dispatcher@0.1.0;
 ///
 /// stream<alert> (from all monitors) → [deduplicate, rate-limit] → notifications
 world alert-dispatcher {
+    use pulseengine:wohl-actuators/actuators.{alert};
+    use pulseengine:relay-common-types/types.{table-update, timestamp};
+
+    /// A dispatched notification (after dedup and rate-limiting).
+    record notification {
+        alert: alert,
+        channel: notification-channel,
+        delivered: bool,
+    }
+
+    enum notification-channel {
+        push,
+        mqtt,
+        webhook,
+        local-buzzer,
+    }
+
     import pulseengine:relay-events/events;
     import pulseengine:relay-time/time;
 
@@ -18,21 +35,4 @@ world alert-dispatcher {
         alerts: stream<alert>,
         config: stream<table-update>,
     ) -> stream<notification>;
-}
-
-use pulseengine:wohl-actuators/actuators.{alert};
-use pulseengine:relay-common-types/types.{table-update, timestamp};
-
-/// A dispatched notification (after dedup and rate-limiting).
-record notification {
-    alert: alert,
-    channel: notification-channel,
-    delivered: bool,
-}
-
-enum notification-channel {
-    push,
-    mqtt,
-    webhook,
-    local-buzzer,
 }

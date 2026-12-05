@@ -8,6 +8,9 @@ package pulseengine:wohl-air-quality@0.1.0;
 ///
 /// stream<air-quality> → [evaluate] → stream<alert> + stream<switch-command>
 world air-quality {
+    use pulseengine:wohl-sensors/sensors.{air-quality as air-quality-reading};
+    use pulseengine:wohl-actuators/actuators.{alert};
+    use pulseengine:relay-common-types/types.{table-update};
     import pulseengine:wohl-sensors/sensors;
     import pulseengine:relay-events/events;
 
@@ -16,7 +19,3 @@ world air-quality {
         config: stream<table-update>,
     ) -> stream<alert>;
 }
-
-use pulseengine:wohl-sensors/sensors.{air-quality as air-quality-reading};
-use pulseengine:wohl-actuators/actuators.{alert};
-use pulseengine:relay-common-types/types.{table-update};

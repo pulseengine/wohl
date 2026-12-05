@@ -140,8 +140,44 @@ else
     echo "   (no $BASE_REF copy of wit/HANDWRITTEN.txt; shrink-only check skipped)"
 fi
 
+echo "== 5. WIT syntax: every tracked .wit must parse (wasm-tools)"
+# Per-file check: full resolution needs the cross-package deps tree
+# (wohl + relay packages), which is the composition lane's job. Here a
+# file passes when it parses, and an unresolved foreign package is
+# tolerated — any other diagnostic (bad type name, top-level use items,
+# recursive type) fails. spar found 9 such files that had never been
+# parsed by anything (2026-12-05).
+command -v wasm-tools >/dev/null || {
+    echo "::error::wasm-tools not on PATH (varve layer not installed?)" >&2
+    exit 1
+}
+is_deps_only() { grep -qi "package.*not found\|failed to find package\|no package named" "$1"; }
+# Control for the classifier itself: a known syntax error must NOT be
+# classified as deps-only, or this whole step is vacuous.
+printf 'package a:b;\ninterface i { f: func() -> i32; }\n' > "$TMP/broken.wit"
+if wasm-tools component wit "$TMP/broken.wit" > "$TMP/broken.log" 2>&1; then
+    echo "::error::WIT classifier control broken: wasm-tools accepted a bad type" >&2
+    fail=1
+elif is_deps_only "$TMP/broken.log"; then
+    echo "::error::WIT classifier control broken: a syntax error classified as deps-only" >&2
+    fail=1
+fi
+wit_ok=0; wit_deps=0
+while IFS= read -r f; do
+    if wasm-tools component wit "$f" > "$TMP/wit.log" 2>&1; then
+        wit_ok=$((wit_ok + 1))
+    elif is_deps_only "$TMP/wit.log"; then
+        wit_deps=$((wit_deps + 1))
+    else
+        echo "::error::WIT does not parse: $f" >&2
+        head -6 "$TMP/wit.log" >&2
+        fail=1
+    fi
+done < <(git ls-files '*.wit')
+echo "   OK: $wit_ok parse+resolve, $wit_deps unresolved-foreign-deps-only (classifier control red as expected)"
+
 if [ "$fail" -ne 0 ]; then
     echo "spar-gate: FAILED" >&2
     exit 1
 fi
-echo "spar-gate: PASS (drift clean, ${#ANALYZE_ROOTS[@]} roots analyzed, control red, manifests split)"
+echo "spar-gate: PASS (drift clean, ${#ANALYZE_ROOTS[@]} roots analyzed, control red, manifests split, WIT parses)"
