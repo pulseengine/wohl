@@ -340,6 +340,15 @@ struct PresenceOnOffLogic {
     tx: std::sync::Mutex<std::sync::mpsc::Sender<bool>>,
     cache: Arc<AttributeCache>,
     wohl_endpoint_id: u32,
+    /// Whether the startup-restore call has been consumed. rs-matter's
+    /// `OnOffHandler` contract: "On startup, it calls this method with
+    /// the restored state" — exactly once, before any controller
+    /// command. That restored value is stale by definition (a power
+    /// cut is the canonical case), and stale or unknown presence must
+    /// never assert away (SWREQ-MATTER-008): the restore is mirrored
+    /// into the attribute cache but NOT forwarded to the presence
+    /// worker, which starts unknown and therefore targets present.
+    restore_consumed: std::sync::atomic::AtomicBool,
 }
 
 impl PresenceOnOffLogic {
@@ -352,6 +361,7 @@ impl PresenceOnOffLogic {
             tx: std::sync::Mutex::new(tx),
             cache,
             wohl_endpoint_id,
+            restore_consumed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -368,15 +378,26 @@ impl OnOffHooks for PresenceOnOffLogic {
         ));
 
     fn set_on_off(&self, on: bool) {
-        info!(
-            "[wohl-presence] endpoint commanded {}",
-            if on { "On" } else { "Off" }
-        );
         // Mirror into the cache (cluster OnOff 0x0006, attribute
         // OnOff 0x0000) so tests and future publishers can observe it.
         self.cache.set(
             AttributeKey::new(self.wohl_endpoint_id, 0x0006, 0x0000),
             AttributeValue::Bool(on),
+        );
+        if !self
+            .restore_consumed
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            info!(
+                "[wohl-presence] startup restore ({}) mirrored, not forwarded: \
+                 boot presence is unknown and unknown targets present (SWREQ-MATTER-008)",
+                if on { "On" } else { "Off" }
+            );
+            return;
+        }
+        info!(
+            "[wohl-presence] endpoint commanded {}",
+            if on { "On" } else { "Off" }
         );
         match self.tx.lock() {
             Ok(tx) => {
@@ -627,6 +648,31 @@ mod tests {
 
     fn handler(cache: Arc<AttributeCache>, wohl_endpoint_id: u32) -> CacheBooleanState {
         CacheBooleanState::new(Dataver::new(1), cache, wohl_endpoint_id)
+    }
+
+    // rivet: verifies SWREQ-MATTER-008
+    #[test]
+    fn startup_restore_is_mirrored_but_never_commands_the_worker() {
+        let cache = Arc::new(AttributeCache::new());
+        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+        let logic = PresenceOnOffLogic::new(tx, Arc::clone(&cache), 7);
+
+        // First call = rs-matter's startup restore (here: a stale Off).
+        logic.set_on_off(false);
+        assert_eq!(
+            cache.get(AttributeKey::new(7, 0x0006, 0x0000)),
+            Some(AttributeValue::Bool(false)),
+            "restore is mirrored into the cache"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "the restore must not reach the presence worker: boot presence \
+             is unknown and unknown targets present"
+        );
+
+        // Second call = a real controller command; it must forward.
+        logic.set_on_off(true);
+        assert_eq!(rx.try_recv(), Ok(true), "a real command forwards");
     }
 
     #[test]

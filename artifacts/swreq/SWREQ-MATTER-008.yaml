@@ -16,6 +16,13 @@ artifacts:
       command received from the unknown state is an away edge and shall
       honor the configured off-delay hold.
 
+      The Matter stack's startup restore is stale data, not a command: a
+      persisted OnOff value re-applied at boot (the power-cut case) is
+      mirrored into the attribute cache for observability but shall not
+      command the presence lane, which starts unknown regardless of what
+      was persisted. Only an accepted controller command moves the state
+      out of unknown.
+
       A quiet feed is not a stale feed: the most recent accepted command
       remains valid data however old it is, and the heartbeat continues
       to re-send it. Loss of the bridge itself (or of its path to the
