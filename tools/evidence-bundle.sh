@@ -91,7 +91,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 if command -v sha256sum >/dev/null 2>&1; then
     sha256sum --quiet -c MANIFEST.sha256 || fail "checksum mismatch against MANIFEST.sha256"
 elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 -c MANIFEST.sha256 >/dev/null || fail "checksum mismatch against MANIFEST.sha256"
+    shasum -a 256 --quiet -c MANIFEST.sha256 || fail "checksum mismatch against MANIFEST.sha256"
 else
     fail "no sha256sum or shasum available"
 fi

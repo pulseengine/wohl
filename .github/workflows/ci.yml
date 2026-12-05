@@ -664,6 +664,80 @@ jobs:
           ARTIFACT="$PWD/artifact/wohl-matter-composed.wasm" \
             wohl/crates/wohl-matter-core/attestation/sign-verify.sh
 
+  plant-proof-pack:
+    # plant fleet adoption (owner, 2026-12-04): wohl's evidence-bundle
+    # verify.sh must demonstrably go red on planted bundle damage. The pack
+    # (pulseengine/plant examples/bundle) runs three manifests: 6 planted
+    # removals/alterations must each PASS (verify.sh goes red for THAT
+    # control's reason), the stand-in gate must FAIL-OPEN on all 6 (proving
+    # the pack itself can fail), and the blind rewrite must FAIL-OPEN
+    # (verify.sh cannot see it; the outer cosign-signed SHA256SUMS chain is
+    # what covers it). verify.sh is REGENERATED from tools/evidence-bundle.sh
+    # before the run and re-hashed into every fixture MANIFEST, so the pack
+    # always tests the script wohl ships, never a drifted copy.
+    name: plant proof pack (evidence bundle)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: wohl
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pulseengine/plant
+          # examples/bundle pack as verified against wohl's verify.sh on
+          # 2026-12-04; bump deliberately.
+          ref: 8d2937fffbc597b681985fe1cca3efbe909ec405
+          path: plant
+          persist-credentials: false
+      - name: Install wsc from the sigil release (cosign-verified)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COSIGN_VERSION: v3.1.4
+          COSIGN_SHA256: 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+        run: |
+          set -euo pipefail
+          if ! command -v cosign >/dev/null 2>&1; then
+            curl -fsSLo /tmp/cosign \
+              "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64"
+            echo "$COSIGN_SHA256  /tmp/cosign" | sha256sum -c -
+            chmod +x /tmp/cosign && sudo mv /tmp/cosign /usr/local/bin/cosign
+          fi
+          mkdir -p "$RUNNER_TEMP/wsc" && cd "$RUNNER_TEMP/wsc"
+          gh release download "$WSC_VERSION" --repo pulseengine/sigil \
+            -p wsc-linux-x86_64 -p SHA256SUMS.txt -p SHA256SUMS.txt.cosign.bundle
+          cosign verify-blob \
+            --bundle SHA256SUMS.txt.cosign.bundle \
+            --certificate-identity "https://github.com/pulseengine/sigil/.github/workflows/release.yml@refs/tags/$WSC_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            SHA256SUMS.txt
+          grep 'wsc-linux-x86_64$' SHA256SUMS.txt | sha256sum -c -
+          chmod +x wsc-linux-x86_64
+          ./wsc-linux-x86_64 --version
+      - name: Install plant 0.5.1 (cosign-verified via plant's own installer)
+        run: plant/action/install.sh 0.5.1 "$RUNNER_TEMP/plant-release"
+      - name: Run the bundle pack against wohl's shipping verify.sh
+        env:
+          SIGIL: ${{ runner.temp }}/wsc/wsc-linux-x86_64
+        run: |
+          set -euo pipefail
+          # Regenerate the fixture's verify.sh from the heredoc in wohl's
+          # tools/evidence-bundle.sh — the single source the release bundles
+          # ship — and re-hash it into the fixture's and every control's
+          # MANIFEST.sha256 so the planted manifests stay consistent.
+          FIX=plant/examples/bundle/fixture
+          awk '/<<.VERIFY_EOF./{f=1;next} /^VERIFY_EOF$/{f=0} f' \
+            wohl/tools/evidence-bundle.sh > "$FIX/bundle/verify.sh"
+          test -s "$FIX/bundle/verify.sh" || { echo "::error::verify.sh heredoc extraction came up empty"; exit 1; }
+          chmod +x "$FIX/bundle/verify.sh"
+          H=$(sha256sum "$FIX/bundle/verify.sh" | awk '{print $1}')
+          find "$FIX" -name MANIFEST.sha256 \
+            -exec sed -i -E "s|^\S+([[:space:]]+\./verify\.sh)\$|$H\1|" {} +
+          # proof-packs.sh copies the fixture into a throwaway git repo and
+          # asserts the verdict matrix: ci-controls 6/6 PASS, stand-in 6/6
+          # FAIL-OPEN, blind 1/1 FAIL-OPEN.
+          plant/scripts/proof-packs.sh "$RUNNER_TEMP/plant-release/bin/plant" bundle
+          echo "PLANT-PACK-OK: 6 planted controls red for their own reasons, stand-in and blind fail-open"
+
   matter-interop:
     # THE falsification test: an INDEPENDENT Matter implementation (the
     # official CHIP reference controller, chip-tool) commissions the hub and
