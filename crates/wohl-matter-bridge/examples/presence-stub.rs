@@ -56,9 +56,25 @@ fn main() -> std::io::Result<()> {
             Ok(s) => s,
             Err(_) => continue,
         };
+        let mut reader = BufReader::new(&stream);
         let mut line = String::new();
-        if BufReader::new(&stream).read_line(&mut line).is_err() {
+        if let Err(e) = reader.read_line(&mut line) {
+            // A silently dropped request is indistinguishable from a
+            // request that never happened; say so for the harness logs.
+            eprintln!("[stub] request read error: {e}");
             continue;
+        }
+        // Drain the remaining request headers before responding. Closing
+        // the socket with unread bytes in the kernel buffer makes TCP
+        // send RST instead of FIN, which can discard the response on the
+        // client side — an intermittent failure the never-retried
+        // watchdog pulse (SWREQ-MATTER-008) cannot absorb.
+        let mut hdr = String::new();
+        while reader.read_line(&mut hdr).is_ok() {
+            if hdr == "\r\n" || hdr == "\n" || hdr.is_empty() {
+                break;
+            }
+            hdr.clear();
         }
         let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
         eprintln!("[stub] {}", path);

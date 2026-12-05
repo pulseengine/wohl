@@ -321,10 +321,19 @@ impl HttpActuator {
         stream
             .write_all(req.as_bytes())
             .map_err(|e| format!("write: {e}"))?;
+        // Read until the status line is complete: a single read may
+        // return a partial first segment on a slow or split delivery.
         let mut status_line = [0u8; 64];
-        let n = stream
-            .read(&mut status_line)
-            .map_err(|e| format!("read: {e}"))?;
+        let mut n = 0;
+        loop {
+            let got = stream
+                .read(&mut status_line[n..])
+                .map_err(|e| format!("read: {e}"))?;
+            n += got;
+            if got == 0 || n == status_line.len() || status_line[..n].contains(&b'\n') {
+                break;
+            }
+        }
         let head = String::from_utf8_lossy(&status_line[..n]);
         let code = head
             .split_whitespace()
@@ -456,7 +465,10 @@ pub fn spawn_worker(
                             // (SWREQ-MATTER-008): best-effort, no retry —
                             // a missing pulse fails toward present.
                             if let Err(e) = actuator.pulse() {
+                                eprintln!("[TMPDEBUG] pulse ERR: {e}");
                                 log::warn!("[wohl-presence] watchdog pulse failed: {e}");
+                            } else {
+                                eprintln!("[TMPDEBUG] pulse ok");
                             }
                         }
                         Err(e) => {
@@ -733,5 +745,85 @@ mod tests {
         assert_eq!(base64(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64(b"user:pass"), "dXNlcjpwYXNz");
+    }
+}
+
+#[cfg(test)]
+mod actuator_wire {
+    //! The HTTP actuator against a real socket: path shapes and the
+    //! full send+pulse cycle under a server that drains its requests.
+    use super::*;
+    use std::io::{BufRead as _, BufReader};
+    use std::net::TcpListener;
+
+    /// Accept `iters` connections; read the request line, drain the
+    /// remaining headers (an undrained close can RST the response away),
+    /// respond 200, and record each path.
+    fn serve(iters: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..iters {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(&s);
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let mut hdr = String::new();
+                while r.read_line(&mut hdr).is_ok() {
+                    if hdr == "\r\n" || hdr == "\n" || hdr.is_empty() {
+                        break;
+                    }
+                    hdr.clear();
+                }
+                paths.push(line.split_whitespace().nth(1).unwrap_or("?").to_string());
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOn"
+                );
+            }
+            paths
+        });
+        (port, h)
+    }
+
+    fn actuator(port: u16) -> HttpActuator {
+        HttpActuator::new(PresenceConfig {
+            url: format!("http://127.0.0.1:{port}"),
+            input: "VI_Test".into(),
+            user: None,
+            pass: None,
+            hb_input: Some("VI_TestHB".into()),
+            off_delay_secs: DEFAULT_OFF_DELAY_SECS,
+            heartbeat_secs: DEFAULT_HEARTBEAT_SECS,
+        })
+    }
+
+    // rivet: verifies SWREQ-MATTER-008
+    #[test]
+    fn send_then_pulse_hit_the_expected_paths() {
+        let (port, h) = serve(2);
+        let a = actuator(port);
+        a.send(true).unwrap();
+        a.pulse().unwrap();
+        assert_eq!(
+            h.join().unwrap(),
+            vec!["/dev/sps/io/VI_Test/On", "/dev/sps/io/VI_TestHB/Pulse"]
+        );
+    }
+
+    // rivet: verifies SWREQ-MATTER-008
+    #[test]
+    fn repeated_send_pulse_cycles_lose_nothing() {
+        const N: usize = 200;
+        let (port, h) = serve(2 * N);
+        let a = actuator(port);
+        for i in 0..N {
+            a.send(true).unwrap_or_else(|e| panic!("send {i}: {e}"));
+            a.pulse().unwrap_or_else(|e| panic!("pulse {i}: {e}"));
+        }
+        let paths = h.join().unwrap();
+        let pulses = paths.iter().filter(|p| p.ends_with("/Pulse")).count();
+        assert_eq!(pulses, N, "every cycle's pulse must arrive");
     }
 }
