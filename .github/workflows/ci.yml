@@ -728,7 +728,7 @@ jobs:
           }
 
           PRESENCE_CONF=$(mktemp)
-          printf 'url = http://127.0.0.1:%s\ninput = VI_Test\noff_delay_secs = 8\nheartbeat_secs = 5\n' "$PORT" > "$PRESENCE_CONF"
+          printf 'url = http://127.0.0.1:%s\ninput = VI_Test\nhb_input = VI_TestHB\noff_delay_secs = 8\nheartbeat_secs = 5\n' "$PORT" > "$PRESENCE_CONF"
 
           STATE=$(mktemp -d)
           WOHL_MATTER_STATE_DIR="$STATE" \
@@ -755,8 +755,20 @@ jobs:
 
           fail() { echo "::error::$1"; echo "---device.log---"; tail -50 device.log; echo "---stub.err---"; tail -20 stub.err; kill "$DEV" "$STUB" 2>/dev/null; exit 1; }
 
-          # Boot alignment: the first heartbeat sends the initial Off.
-          await_state 15 Off || fail "boot heartbeat never aligned the stub to Off (SWREQ-MATTER-007)"
+          # Boot alignment: presence is UNKNOWN before the first command,
+          # and unknown defaults to PRESENT — the first heartbeat must
+          # send On, never away (SWREQ-MATTER-008). A latch-to-Off
+          # implementation fails here.
+          await_state 15 On || fail "boot heartbeat did not align the stub to present-by-default (SWREQ-MATTER-008)"
+
+          echo "::group::presence: watchdog pulse follows every send (SWREQ-MATTER-008)"
+          P0=$(curl -sf "http://127.0.0.1:$PORT/pulses")
+          [ "$P0" -ge 1 ] || fail "no watchdog pulse after the boot send (pulses=$P0)"
+          sleep 6
+          P1=$(curl -sf "http://127.0.0.1:$PORT/pulses")
+          [ "$P1" -gt "$P0" ] || fail "watchdog pulses stalled across a heartbeat period ($P0 -> $P1)"
+          echo "pulses: $P0 -> $P1"
+          echo "::endgroup::"
 
           echo "::group::presence: On forwards immediately (SWREQ-MATTER-006)"
           sudo "$CT" onoff on 1 2 2>&1 | tail -3

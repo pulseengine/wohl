@@ -1,0 +1,58 @@
+artifacts:
+  - id: SWREQ-MATTER-008
+    type: sw-req
+    title: "MATTER-P08: stale or unknown presence defaults to present"
+    status: implemented
+    description: >
+      Stale or unknown presence data shall never assert "away": the
+      downstream rooms fall back to their normal heating schedule, not
+      to eco (owner decision, 2026-12-04).
+
+      Before the first accepted presence command after process start the
+      presence state is UNKNOWN, and unknown shall target present: the
+      boot-alignment send and every heartbeat in the unknown state send
+      present, never away. A restart while the downstream input was away
+      therefore un-latches it within one boot alignment. A first "away"
+      command received from the unknown state is an away edge and shall
+      honor the configured off-delay hold.
+
+      The Matter stack's startup restore is stale data, not a command: a
+      persisted OnOff value re-applied at boot (the power-cut case) is
+      mirrored into the attribute cache for observability but shall not
+      command the presence lane, which starts unknown regardless of what
+      was persisted. Only an accepted controller command moves the state
+      out of unknown.
+
+      A quiet feed is not a stale feed: the most recent accepted command
+      remains valid data however old it is, and the heartbeat continues
+      to re-send it. Loss of the bridge itself (or of its path to the
+      downstream controller) is covered by a liveness pulse: when a
+      watchdog input is configured, the bridge shall pulse it after
+      every successful state send, so the downstream watchdog falls back
+      to present when pulses stop. The pulse is best-effort and never
+      retried; a missing pulse fails toward present. The watchdog input
+      name, like every downstream identifier, comes only from
+      owner-provisioned runtime configuration.
+
+      Known residual (documented, not covered): a live bridge whose
+      Matter presence feed silently dies keeps re-sending the last
+      commanded state and keeps pulsing; detecting controller-side feed
+      loss needs Matter session introspection and is out of scope here.
+    tags: [matter, bridge, presence, fail-safe, watchdog]
+    fields:
+      req-type: functional
+      priority: must
+      verification-criteria: >
+        Unit level: from the unknown state, target() and the Matter
+        -visible state read present; a scan over several heartbeat
+        periods emits no away; the first away command from unknown
+        starts the hold (red control: an implementation that latches
+        away at boot fails first_tick_sends_initial_state). Interop CI:
+        after commissioning and before any command, the stub's first
+        recorded state is On, not Off, and the pulse counter is
+        non-zero within two heartbeat periods of the first send.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-006
+      - type: refines
+        target: SWREQ-MATTER-006
