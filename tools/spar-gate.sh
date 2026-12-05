@@ -26,6 +26,10 @@ command -v "$SPAR_BIN" >/dev/null || {
     echo "::error::spar not on PATH (varve layer not installed?)" >&2
     exit 1
 }
+command -v jq >/dev/null || {
+    echo "::error::jq not on PATH (the planted control asserts structured diagnostics)" >&2
+    exit 1
+}
 echo "spar: $("$SPAR_BIN" --version)"
 
 # The codegen root (what spar/generated/ is derived from) and the full
@@ -78,17 +82,27 @@ sed -i.bak 's/HubMonitorProcess\.Impl/HubMonitorProcess.DoesNotExist/' \
 if git diff --no-index --quiet spar/wohl_firmware.aadl "$TMP/planted/wohl_firmware.aadl" 2>/dev/null; then
     echo "::error::planted control is vacuous: the sed changed nothing" >&2
     fail=1
-elif "$SPAR_BIN" analyze --root "$CODEGEN_ROOT" "$TMP/planted"/*.aadl \
-        > "$TMP/planted.log" 2>&1; then
+elif "$SPAR_BIN" analyze --root "$CODEGEN_ROOT" --format json "$TMP/planted"/*.aadl \
+        > "$TMP/planted.json" 2> "$TMP/planted.err"; then
     echo "::error::planted violation NOT caught: spar analyze exited 0 on a broken model" >&2
-    tail -20 "$TMP/planted.log" >&2
+    tail -20 "$TMP/planted.err" >&2
     fail=1
-elif grep -qi "unresolved implementation" "$TMP/planted.log"; then
-    echo "   OK: planted violation caught with the expected diagnostic:"
-    grep -i "unresolved" "$TMP/planted.log" | head -2 | sed 's/^/      /'
+# Structured assertion (spar 0.49.0: diagnostics[] carries analysis,
+# message, severity beside the instance dump; spar#706/#707 will give
+# this a first-class --expect): the failure must be THIS diagnostic,
+# not merely any red — a parse error or a different analysis tripping
+# first would hide a dead completeness check.
+elif jq -e '.diagnostics[] | select(.severity == "error"
+            and .analysis == "completeness"
+            and (.message | test("unresolved implementation")))' \
+        "$TMP/planted.json" > "$TMP/planted-hit.json"; then
+    echo "   OK: planted violation caught by the completeness analysis:"
+    jq -r '.message' "$TMP/planted-hit.json" | head -1 | sed 's/^/      /'
 else
     echo "::error::planted violation failed for an UNEXPECTED reason (gate may be red for the wrong cause):" >&2
-    tail -20 "$TMP/planted.log" >&2
+    jq -r '.diagnostics[] | select(.severity == "error") | "\(.analysis): \(.message)"' \
+        "$TMP/planted.json" 2>/dev/null | head -10 >&2
+    tail -5 "$TMP/planted.err" >&2
     fail=1
 fi
 
