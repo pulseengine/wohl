@@ -1,0 +1,13 @@
+# Generated-WIT manifest: every .wit below is derived from the AADL
+# model by `spar codegen --format wit` and must never be hand-edited.
+# Columns: path <TAB> codegen root. tools/spar-gate.sh asserts this set
+# equals the fresh codegen output and that every tracked .wit file is
+# in exactly one of this file and wit/HANDWRITTEN.txt.
+spar/generated/doorzuback-fw.wit	Wohl_Home::StarterHome.Deployed
+spar/generated/doorzufront-fw.wit	Wohl_Home::StarterHome.Deployed
+spar/generated/kitchenzuair-fw.wit	Wohl_Home::StarterHome.Deployed
+spar/generated/livingzuroom-fw.wit	Wohl_Home::StarterHome.Deployed
+spar/generated/matter.wit	Wohl_Home::StarterHome.Deployed
+spar/generated/monitors.wit	Wohl_Home::StarterHome.Deployed
+spar/generated/ota.wit	Wohl_Home::StarterHome.Deployed
+spar/generated/windowzubedroom-fw.wit	Wohl_Home::StarterHome.Deployed

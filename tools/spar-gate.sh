@@ -106,8 +106,42 @@ else
     fail=1
 fi
 
+echo "== 4. Manifest split: every .wit is generated XOR hand-written"
+# spar/wit-codegen.tsv lists the generated set (path <TAB> root);
+# wit/HANDWRITTEN.txt lists the hand-written set, and may only shrink.
+grep -v '^#' spar/wit-codegen.tsv | cut -f1 | sort > "$TMP/gen.list"
+grep -v '^#' wit/HANDWRITTEN.txt | sort > "$TMP/hand.list"
+git ls-files '*.wit' | sort > "$TMP/all.list"
+sort "$TMP/gen.list" "$TMP/hand.list" > "$TMP/union.list"
+if ! diff -u "$TMP/union.list" "$TMP/all.list"; then
+    echo "::error::WIT manifest split broken: the lists above differ — every tracked .wit must be in exactly one of spar/wit-codegen.tsv and wit/HANDWRITTEN.txt" >&2
+    fail=1
+elif [ "$(sort -u "$TMP/union.list" | wc -l)" -ne "$(wc -l < "$TMP/union.list")" ]; then
+    echo "::error::a .wit file appears in BOTH manifests:" >&2
+    sort "$TMP/union.list" | uniq -d >&2
+    fail=1
+else
+    echo "   OK: $(wc -l < "$TMP/gen.list" | tr -d ' ') generated + $(wc -l < "$TMP/hand.list" | tr -d ' ') hand-written, no overlap, no stray"
+fi
+
+# Shrink-only: no line may be ADDED to HANDWRITTEN relative to the base
+# branch. New WIT surfaces must arrive generated.
+BASE_REF=${SPAR_GATE_BASE:-origin/main}
+if git rev-parse -q --verify "$BASE_REF" >/dev/null \
+    && git cat-file -e "$BASE_REF:wit/HANDWRITTEN.txt" 2>/dev/null; then
+    git show "$BASE_REF:wit/HANDWRITTEN.txt" | grep -v '^#' | sort > "$TMP/hand.base"
+    if comm -13 "$TMP/hand.base" "$TMP/hand.list" | grep .; then
+        echo "::error::wit/HANDWRITTEN.txt grew (lines above are new): the hand-written list only shrinks — new WIT must be generated from the AADL model" >&2
+        fail=1
+    else
+        echo "   OK: hand-written list did not grow vs $BASE_REF"
+    fi
+else
+    echo "   (no $BASE_REF copy of wit/HANDWRITTEN.txt; shrink-only check skipped)"
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo "spar-gate: FAILED" >&2
     exit 1
 fi
-echo "spar-gate: PASS (drift clean, ${#ANALYZE_ROOTS[@]} roots analyzed, control red as expected)"
+echo "spar-gate: PASS (drift clean, ${#ANALYZE_ROOTS[@]} roots analyzed, control red, manifests split)"

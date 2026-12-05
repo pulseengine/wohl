@@ -1,0 +1,26 @@
+# Hand-written WIT manifest. This list only SHRINKS: a file leaves it
+# when spar codegen can express it (records, enums, variants, typed
+# functions, naming control — tracked as spar's current top priority)
+# and the generated replacement lands. tools/spar-gate.sh fails when a
+# tracked .wit file is missing from both manifests, present in both,
+# or newly ADDED here relative to origin/main.
+crates/wohl-air/wit/air_quality.wit
+crates/wohl-alert/wit/alert.wit
+crates/wohl-door/wit/door_watch.wit
+crates/wohl-leak/wit/leak.wit
+crates/wohl-matter-core/compose/wit/compose.wit
+crates/wohl-matter-core/spike2c-compose/wit/world.wit
+crates/wohl-matter-core/wit/matter-core.wit
+crates/wohl-power/wit/power.wit
+crates/wohl-temp/wit/temperature.wit
+wit/components/air-quality/component.wit
+wit/components/alert-dispatcher/component.wit
+wit/components/door-watch/component.wit
+wit/components/power-meter/component.wit
+wit/components/temperature-monitor/component.wit
+wit/components/water-leak/component.wit
+wit/interfaces/wohl-actuators/actuators.wit
+wit/interfaces/wohl-rules/rules.wit
+wit/interfaces/wohl-sensors/sensors.wit
+wit/worlds/wohl-sensor-node.wit
+wit/worlds/wohl.wit
