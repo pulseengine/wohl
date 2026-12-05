@@ -1,26 +1,34 @@
 # Hand-written WIT manifest. This list only SHRINKS: a file leaves it
-# when spar codegen can express it (records, enums, variants, typed
-# functions, naming control — tracked as spar's current top priority)
-# and the generated replacement lands. tools/spar-gate.sh fails when a
-# tracked .wit file is missing from both manifests, present in both,
-# or newly ADDED here relative to origin/main.
-crates/wohl-air/wit/air_quality.wit
-crates/wohl-alert/wit/alert.wit
-crates/wohl-door/wit/door_watch.wit
-crates/wohl-leak/wit/leak.wit
-crates/wohl-matter-core/compose/wit/compose.wit
-crates/wohl-matter-core/spike2c-compose/wit/world.wit
-crates/wohl-matter-core/wit/matter-core.wit
-crates/wohl-power/wit/power.wit
-crates/wohl-temp/wit/temperature.wit
-wit/components/air-quality/component.wit
-wit/components/alert-dispatcher/component.wit
-wit/components/door-watch/component.wit
-wit/components/power-meter/component.wit
-wit/components/temperature-monitor/component.wit
-wit/components/water-leak/component.wit
-wit/interfaces/wohl-actuators/actuators.wit
-wit/interfaces/wohl-rules/rules.wit
-wit/interfaces/wohl-sensors/sensors.wit
-wit/worlds/wohl-sensor-node.wit
-wit/worlds/wohl.wit
+# when spar codegen can express it and the generated replacement lands.
+# Columns: path <TAB> blocked-by (the open spar issue for the missing
+# capability — owner rule 2026-12-05: anything wohl cannot model in
+# spar is a spar issue, labelled modelling-gap there).
+# tools/spar-gate.sh fails when a tracked .wit file is missing from
+# both manifests, present in both, newly ADDED here relative to
+# origin/main, or listed without a blocked-by issue.
+#
+#   spar#709 — typed codegen: records, enums, variants, typed funcs,
+#              naming control; capability 5 = heap-shaped types in
+#              --format wit (owner decision: wit-only).
+#   spar#713 — stream<T> in function signatures (the component worlds
+#              are stream transformers).
+crates/wohl-air/wit/air_quality.wit	spar#709
+crates/wohl-alert/wit/alert.wit	spar#709
+crates/wohl-door/wit/door_watch.wit	spar#709
+crates/wohl-leak/wit/leak.wit	spar#709
+crates/wohl-matter-core/compose/wit/compose.wit	spar#709
+crates/wohl-matter-core/spike2c-compose/wit/world.wit	spar#709
+crates/wohl-matter-core/wit/matter-core.wit	spar#709
+crates/wohl-power/wit/power.wit	spar#709
+crates/wohl-temp/wit/temperature.wit	spar#709
+wit/components/air-quality/component.wit	spar#713
+wit/components/alert-dispatcher/component.wit	spar#713
+wit/components/door-watch/component.wit	spar#713
+wit/components/power-meter/component.wit	spar#713
+wit/components/temperature-monitor/component.wit	spar#713
+wit/components/water-leak/component.wit	spar#713
+wit/interfaces/wohl-actuators/actuators.wit	spar#709
+wit/interfaces/wohl-rules/rules.wit	spar#709
+wit/interfaces/wohl-sensors/sensors.wit	spar#709
+wit/worlds/wohl-sensor-node.wit	spar#713
+wit/worlds/wohl.wit	spar#709

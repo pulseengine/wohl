@@ -110,7 +110,13 @@ echo "== 4. Manifest split: every .wit is generated XOR hand-written"
 # spar/wit-codegen.tsv lists the generated set (path <TAB> root);
 # wit/HANDWRITTEN.txt lists the hand-written set, and may only shrink.
 grep -v '^#' spar/wit-codegen.tsv | cut -f1 | sort > "$TMP/gen.list"
-grep -v '^#' wit/HANDWRITTEN.txt | sort > "$TMP/hand.list"
+grep -v '^#' wit/HANDWRITTEN.txt | cut -f1 | sort > "$TMP/hand.list"
+# Owner rule (2026-12-05): every hand-written entry cites the open spar
+# issue blocking its generation (blocked-by column, e.g. spar#709).
+if grep -v '^#' wit/HANDWRITTEN.txt | awk -F'\t' '$2 !~ /^spar#[0-9]+$/ { print; bad=1 } END { exit !bad }'; then
+    echo "::error::wit/HANDWRITTEN.txt entries above lack a blocked-by spar issue (path<TAB>spar#N)" >&2
+    fail=1
+fi
 git ls-files '*.wit' | sort > "$TMP/all.list"
 sort "$TMP/gen.list" "$TMP/hand.list" > "$TMP/union.list"
 if ! diff -u "$TMP/union.list" "$TMP/all.list"; then
@@ -129,7 +135,7 @@ fi
 BASE_REF=${SPAR_GATE_BASE:-origin/main}
 if git rev-parse -q --verify "$BASE_REF" >/dev/null \
     && git cat-file -e "$BASE_REF:wit/HANDWRITTEN.txt" 2>/dev/null; then
-    git show "$BASE_REF:wit/HANDWRITTEN.txt" | grep -v '^#' | sort > "$TMP/hand.base"
+    git show "$BASE_REF:wit/HANDWRITTEN.txt" | grep -v '^#' | cut -f1 | sort > "$TMP/hand.base"
     if comm -13 "$TMP/hand.base" "$TMP/hand.list" | grep .; then
         echo "::error::wit/HANDWRITTEN.txt grew (lines above are new): the hand-written list only shrinks — new WIT must be generated from the AADL model" >&2
         fail=1
