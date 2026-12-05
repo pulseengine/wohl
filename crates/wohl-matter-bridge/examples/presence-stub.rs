@@ -10,8 +10,11 @@
 //!   - `/dev/sps/io/<input>/On` | `.../Off` — the actuator's call;
 //!     records the state and bumps the call counter. Answers 401
 //!     while a failure window (`/fail/<n>`) is armed.
+//!   - `/dev/sps/io/<input>/Pulse` — the liveness watchdog pulse
+//!     (SWREQ-MATTER-008); bumps the pulse counter only.
 //!   - `/state` — current recorded state: `On`, `Off` or `none`.
 //!   - `/count` — number of actuator calls accepted so far.
+//!   - `/pulses` — number of watchdog pulses received so far.
 //!   - `/force/On` | `/force/Off` — set the state out-of-band WITHOUT
 //!     counting, simulating a manual override; the heartbeat red
 //!     control asserts the bridge repairs this within one period.
@@ -45,6 +48,7 @@ fn main() -> std::io::Result<()> {
 
     let mut state: Option<bool> = None;
     let mut count: u64 = 0;
+    let mut pulses: u64 = 0;
     let mut fail_next: u64 = 0;
 
     for stream in listener.incoming() {
@@ -52,14 +56,35 @@ fn main() -> std::io::Result<()> {
             Ok(s) => s,
             Err(_) => continue,
         };
+        let mut reader = BufReader::new(&stream);
         let mut line = String::new();
-        if BufReader::new(&stream).read_line(&mut line).is_err() {
+        if let Err(e) = reader.read_line(&mut line) {
+            // A silently dropped request is indistinguishable from a
+            // request that never happened; say so for the harness logs.
+            eprintln!("[stub] request read error: {e}");
             continue;
+        }
+        // Drain the remaining request headers before responding. Closing
+        // the socket with unread bytes in the kernel buffer makes TCP
+        // send RST instead of FIN, which can discard the response on the
+        // client side — an intermittent failure the never-retried
+        // watchdog pulse (SWREQ-MATTER-008) cannot absorb.
+        let mut hdr = String::new();
+        while reader.read_line(&mut hdr).is_ok() {
+            if hdr == "\r\n" || hdr == "\n" || hdr.is_empty() {
+                break;
+            }
+            hdr.clear();
         }
         let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
         eprintln!("[stub] {}", path);
 
         if let Some(rest) = path.strip_prefix("/dev/sps/io/") {
+            if rest.ends_with("/Pulse") {
+                pulses += 1;
+                respond(&mut stream, 200, "OK", "pulsed");
+                continue;
+            }
             let on = match rest.rsplit_once('/').map(|(_, s)| s) {
                 Some("On") => Some(true),
                 Some("Off") => Some(false),
@@ -87,6 +112,8 @@ fn main() -> std::io::Result<()> {
             respond(&mut stream, 200, "OK", body);
         } else if path == "/count" {
             respond(&mut stream, 200, "OK", &count.to_string());
+        } else if path == "/pulses" {
+            respond(&mut stream, 200, "OK", &pulses.to_string());
         } else if path == "/force/On" {
             state = Some(true);
             respond(&mut stream, 200, "OK", "forced On");
