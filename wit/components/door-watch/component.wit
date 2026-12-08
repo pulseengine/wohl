@@ -8,6 +8,9 @@ package pulseengine:wohl-door-watch@0.1.0;
 ///
 /// Uses Relay Stored Command for time-based rules.
 world door-watch {
+    use pulseengine:wohl-sensors/sensors.{contact-event, motion-event};
+    use pulseengine:wohl-actuators/actuators.{alert};
+    use pulseengine:relay-common-types/types.{table-update};
     import pulseengine:wohl-sensors/sensors;
     import pulseengine:relay-time/time;
     import pulseengine:relay-events/events;
@@ -18,7 +21,3 @@ world door-watch {
         config: stream<table-update>,
     ) -> stream<alert>;
 }
-
-use pulseengine:wohl-sensors/sensors.{contact-event, motion-event};
-use pulseengine:wohl-actuators/actuators.{alert};
-use pulseengine:relay-common-types/types.{table-update};

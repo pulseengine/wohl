@@ -7,6 +7,8 @@ package pulseengine:wohl-water-leak@0.1.0;
 ///
 /// stream<water-event> → [detect] → stream<alert> + stream<switch-command>
 world water-leak {
+    use pulseengine:wohl-sensors/sensors.{water-event};
+    use pulseengine:wohl-actuators/actuators.{alert};
     import pulseengine:wohl-sensors/sensors;
     import pulseengine:relay-events/events;
 
@@ -15,6 +17,3 @@ world water-leak {
         events: stream<water-event>,
     ) -> stream<alert>;
 }
-
-use pulseengine:wohl-sensors/sensors.{water-event};
-use pulseengine:wohl-actuators/actuators.{alert};

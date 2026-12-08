@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/pulseengine/wohl/actions/workflows/ci.yml/badge.svg)](https://github.com/pulseengine/wohl/actions/workflows/ci.yml)
 
-Verified embedded sensor monitoring on the [PulseEngine](https://github.com/pulseengine) toolchain. Built on [Relay](https://github.com/pulseengine/relay) stream transformers. Sensor nodes publish typed streams over CCSDS; a hub routes them through six verified monitor components and dispatches alerts.
+Verified embedded sensor monitoring on the [PulseEngine](https://github.com/pulseengine) toolchain. The hub runs on [Relay](https://github.com/pulseengine/relay), and several monitor cores embed Relay engines (watchpoint tables, subscription tables). Sensor nodes publish typed streams over CCSDS; the hub routes them through six verified monitor components and dispatches alerts.
 
 Verified. Always on.
 
@@ -34,7 +34,7 @@ Docker / Compose alternative.
 ## Architecture
 
 - **Sensor nodes** — ESP32-C3 / STM32G0 firmware, CCSDS-framed streams
-- **Hub** — Raspberry Pi or STM32H7, runs the six monitors as Relay stream transformers
+- **Hub** — Raspberry Pi or STM32H7, built on Relay; routes sensor streams through the six monitors (each a stream transformer: sensor data in, alerts out)
 - **System model** — AADL specification in `spar/` (firmware threads, hardware nodes, deployed home topology)
 - **Traceability** — ASPICE artifacts in `artifacts/{sysreq,swreq,swarch,swdd,verification}/`, validated by [Rivet](https://github.com/pulseengine/rivet)
 

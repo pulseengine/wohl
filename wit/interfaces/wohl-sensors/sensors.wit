@@ -8,7 +8,7 @@ interface sensors {
     /// Temperature reading with location context.
     record temperature {
         /// Degrees Celsius × 100 (fixed-point, e.g., 2150 = 21.50°C)
-        value: i32,
+        value: s32,
         /// Which room/zone
         zone: zone-id,
         time: timestamp,

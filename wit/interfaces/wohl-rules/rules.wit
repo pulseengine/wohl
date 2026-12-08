@@ -15,23 +15,32 @@ interface rules {
         enabled: bool,
     }
 
-    /// What triggers the rule.
-    variant rule-condition {
+    /// A single, non-composite trigger.
+    variant leaf-condition {
         /// Sensor exceeds threshold (maps to Relay LC watchpoint)
         threshold(threshold-condition),
         /// No event from a sensor for a duration (absence detection)
         absence(absence-condition),
         /// Time-of-day trigger (maps to Relay SCH schedule slot)
         schedule(schedule-condition),
-        /// Combination of conditions
-        all-of(list<rule-condition>),
-        any-of(list<rule-condition>),
+    }
+
+    /// What triggers the rule. Composition is one level deep by
+    /// design: WIT forbids recursive types, and the fixed-size
+    /// encoding planned for generated interfaces needs a bound anyway
+    /// — a composite combines leaves, never other composites.
+    variant rule-condition {
+        single(leaf-condition),
+        /// Every leaf must hold.
+        all-of(list<leaf-condition>),
+        /// At least one leaf must hold.
+        any-of(list<leaf-condition>),
     }
 
     record threshold-condition {
         sensor-id: u32,
         comparison: comparison,
-        value: i64,
+        value: s64,
     }
 
     enum comparison {
