@@ -23,13 +23,13 @@ interface temperature {
     }
 
     /// Initialize the temperature monitor. Returns error string on failure.
-    init: func() -> result<_, string>;
+    init: async func() -> result<_, string>;
 
     /// Register a zone with thresholds (centidegrees). Returns false if table full.
-    register-zone: func(zone-id: u32, freeze-threshold: s32, overheat-threshold: s32, rate-threshold: s32) -> bool;
+    register-zone: async func(zone-id: u32, freeze-threshold: s32, overheat-threshold: s32, rate-threshold: s32) -> bool;
 
     /// Process a temperature reading. Returns any triggered alerts.
-    process-reading: func(zone-id: u32, value: s32, time: u64) -> list<temp-alert>;
+    process-reading: async func(zone-id: u32, value: s32, time: u64) -> list<temp-alert>;
 }
 
 world wohl-temperature {
