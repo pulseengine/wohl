@@ -25,7 +25,7 @@ def _validate_component_impl(ctx):
         inputs = [wasm_file],
         outputs = [marker],
         arguments = [wasm_tools.path, wasm_file.path, marker.path],
-        command = '"$1" validate "--features=-gc,-exceptions,-threads,-shared-everything-threads,cm-async" "$2" && : > "$3"',
+        command = '"$1" validate "--features=-component-model" "$2" && : > "$3"',
         mnemonic = "WohlValidateComponent",
         progress_message = "Validating component %{label} (wasm-tools, host profile)",
     )
