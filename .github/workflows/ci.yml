@@ -33,7 +33,7 @@ env:
   # bazel build //...). wohl's MODULE.bazel uses local_path_override
   # for local dev; CI checks out the pinned ref into a sibling path so
   # the override resolves.
-  RULES_WASM_COMPONENT_REF: fbe20571eee9bd05687c95e7a43f6c236d9b2428
+  RULES_WASM_COMPONENT_REF: 6347b05f6e74cf764e414ebf3e5ada40b26234c6  # rules_wasm_component#790 fix (#791): sync host bindings for async-func WITs
   # Pinned meld + witness for the advisory composed-attribution steps in
   # the bazel-build job (wohl#58). Copies of tools/deps/sibling-pins.env.
   MELD_REF: v0.68.0

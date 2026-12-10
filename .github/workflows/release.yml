@@ -38,7 +38,7 @@ env:
   # Pinned rules_wasm_component for the Bazel wasm build (build-wasm job).
   # Copy of tools/deps/sibling-pins.env (the canonical pin source); the
   # Script portability job fails if this copy diverges. Bump there first.
-  RULES_WASM_COMPONENT_REF: fbe20571eee9bd05687c95e7a43f6c236d9b2428
+  RULES_WASM_COMPONENT_REF: 6347b05f6e74cf764e414ebf3e5ada40b26234c6
   # Evidence-bundle producer pins (SWREQ-REL-001).
   # Copy of tools/deps/sibling-pins.env (the canonical pin source); the
   # Script portability job fails if this copy diverges. Bump there first.
