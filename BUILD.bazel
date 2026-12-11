@@ -85,6 +85,10 @@ rust_wasm_component_bindgen(
         "crates/wohl-temp/src/wasm_component_nostd.rs",
     ],
     crate_root = "crates/wohl-temp/src/wasm_component_nostd.rs",
+    # The wrapper crate drops std and defines cabi_realloc on alloc
+    # (rules_wasm_component#796); wohl-nostd supplies the allocator and
+    # panic handler on wasm32.
+    no_std = True,
     deps = [
         ":wohl-nostd",
         ":wohl-temp-engine",
