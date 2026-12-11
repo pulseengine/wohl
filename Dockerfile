@@ -75,11 +75,11 @@ FROM gcr.io/distroless/cc-debian12:nonroot
 USER 65532:65532
 
 # Bring over the runtime binary and a default config. The compose
-# file overrides /etc/wohl/wohl.toml with a host-mounted file in
+# file overrides /etc/wohl/wohl.yaml with a host-mounted file in
 # real deployments — this one is the fallback so `docker run` works
 # out of the box.
 COPY --from=builder /wohl-hub             /usr/local/bin/wohl-hub
-COPY ${WOHL_PATH}/wohl.toml               /etc/wohl/wohl.toml
+COPY ${WOHL_PATH}/wohl.yaml               /etc/wohl/wohl.yaml
 
 # distroless has no HEALTHCHECK helper binary, and wohl-hub doesn't
 # expose an HTTP health endpoint yet — adding `HEALTHCHECK` would
@@ -87,4 +87,4 @@ COPY ${WOHL_PATH}/wohl.toml               /etc/wohl/wohl.toml
 # file uses `docker compose ps` + `restart: unless-stopped` to keep
 # the container live.
 
-ENTRYPOINT ["/usr/local/bin/wohl-hub", "--config", "/etc/wohl/wohl.toml"]
+ENTRYPOINT ["/usr/local/bin/wohl-hub", "--config", "/etc/wohl/wohl.yaml"]

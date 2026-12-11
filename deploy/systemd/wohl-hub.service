@@ -5,14 +5,14 @@
 #
 # Install (see docs/INSTALL.md for the full walkthrough):
 #   sudo install -d -o wohl -g wohl /var/lib/wohl /var/log/wohl /etc/wohl
-#   sudo install -m 0644 /etc/wohl/wohl.toml.example /etc/wohl/wohl.toml
+#   sudo install -m 0644 /etc/wohl/wohl.yaml.example /etc/wohl/wohl.yaml
 #   sudo cp deploy/systemd/wohl-hub.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now wohl-hub
 #   journalctl -u wohl-hub -f
 #
 # This unit is intentionally minimal. It runs `wohl-hub --config
-# /etc/wohl/wohl.toml` under a dedicated, unprivileged `wohl` user with
+# /etc/wohl/wohl.yaml` under a dedicated, unprivileged `wohl` user with
 # tight filesystem isolation. wohl-hub reads sensor data on stdin and
 # writes alerts on stdout; under systemd both go to the journal, which
 # is exactly what we want for `journalctl -u wohl-hub`. When a real
@@ -43,7 +43,7 @@ Group=wohl
 # The binary lives in /usr/local/bin so distro package upgrades don't
 # clobber it. The config lives in /etc/wohl/. Both paths are documented
 # in docs/INSTALL.md and used by the release tarball install script.
-ExecStart=/usr/local/bin/wohl-hub --config /etc/wohl/wohl.toml
+ExecStart=/usr/local/bin/wohl-hub --config /etc/wohl/wohl.yaml
 
 # Restart policy: always come back. The hub is a long-running daemon —
 # crashes, panics, OOM kills, anything other than a clean systemctl
