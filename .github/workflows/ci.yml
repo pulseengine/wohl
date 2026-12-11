@@ -80,6 +80,39 @@ jobs:
         working-directory: wohl
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # Advisory canary (owner rule, 2026-11-21: every workflow pins exact
+  # 1.100.0 plus one canary on stable per repo; reference: jig ci.yml
+  # `canary`). It warns early about the next Rust release and can never
+  # gate: continue-on-error, never in the required list. No --locked,
+  # unlike jig: the relay path-deps make lock movement inherent here.
+  canary:
+    name: canary (stable)
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: wohl
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pulseengine/relay
+          path: relay
+          ref: ${{ env.RELAY_REF }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: stable
+          components: clippy
+      - name: clippy and test on stable
+        working-directory: wohl
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/canary-target
+        run: |
+          rustc --version
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --no-fail-fast
+
   cargo-deny:
     # Supply-chain gate: bans, licenses, advisories, sources.
     # Configuration lives in deny.toml at the repo root. Duplicate-
