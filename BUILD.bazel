@@ -167,8 +167,16 @@ wit_library(
 
 rust_wasm_component_bindgen(
     name = "wohl-power",
-    srcs = ["crates/wohl-power/src/wasm_component.rs"],
-    deps = [":wohl-power-engine"],
+    srcs = [
+        "crates/wohl-power/src/wasm_component.rs",
+        "crates/wohl-power/src/wasm_component_nostd.rs",
+    ],
+    crate_root = "crates/wohl-power/src/wasm_component_nostd.rs",
+    no_std = True,
+    deps = [
+        ":wohl-nostd",
+        ":wohl-power-engine",
+    ],
     wit = ":wohl_power_meter_wit",
     wasi_version = "p3",
     profiles = ["release"],
@@ -363,5 +371,10 @@ no_wasi_imports(
 no_wasi_imports(
     name = "no-wasi-imports-wohl-air",
     component = ":wohl-air",
+)
+
+no_wasi_imports(
+    name = "no-wasi-imports-wohl-power",
+    component = ":wohl-power",
 )
 
