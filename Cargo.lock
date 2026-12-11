@@ -1549,13 +1549,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "relay-hk"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen 0.63.0",
-]
-
-[[package]]
 name = "relay-hs"
 version = "0.1.0"
 dependencies = [
@@ -1576,13 +1569,6 @@ version = "0.1.0"
 
 [[package]]
 name = "relay-sch"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen 0.63.0",
-]
-
-[[package]]
-name = "relay-tbl"
 version = "0.1.0"
 dependencies = [
  "wit-bindgen 0.63.0",
@@ -2562,11 +2548,9 @@ dependencies = [
  "relay-ccsds",
  "relay-cs",
  "relay-ds",
- "relay-hk",
  "relay-hs",
  "relay-lc",
  "relay-sch",
- "relay-tbl",
  "relay-to",
  "rivet-yaml",
  "serde",
