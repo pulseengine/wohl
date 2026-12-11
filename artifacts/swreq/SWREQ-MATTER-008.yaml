@@ -2,7 +2,7 @@ artifacts:
   - id: SWREQ-MATTER-008
     type: sw-req
     title: "MATTER-P08: stale or unknown presence defaults to present"
-    status: implemented
+    status: verified
     description: >
       Stale or unknown presence data shall never assert "away": the
       downstream rooms fall back to their normal heating schedule, not
