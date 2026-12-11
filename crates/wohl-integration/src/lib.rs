@@ -388,12 +388,9 @@ mod tests {
 
         // Sudden spike (>10000W change)
         let power_r = p.power.process_reading(1, 15000, 6100);
-        let mut found_spike = false;
-        for j in 0..power_r.alert_count as usize {
-            if power_r.alerts[j].alert_type == PowerAlertType::Spike {
-                found_spike = true;
-            }
-        }
+        let found_spike = power_r.alerts[..power_r.alert_count as usize]
+            .iter()
+            .any(|a| a.alert_type == PowerAlertType::Spike);
         assert!(found_spike);
 
         // Route through dispatcher

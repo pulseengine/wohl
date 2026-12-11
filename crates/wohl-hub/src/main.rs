@@ -408,8 +408,7 @@ impl WohlHub {
                 self.bridge_reading(ReadingKind::Temperature, zone, value as i64, time);
 
                 let result = self.temp.process_reading(zone, value, time);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_temp::engine::TempAlertType::Freeze => ("freeze", ALERT_FREEZE),
                         wohl_temp::engine::TempAlertType::Overheat => ("overheat", ALERT_OVERHEAT),
@@ -489,8 +488,7 @@ impl WohlHub {
                     time,
                 };
                 let result = self.air.process_reading(reading);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_air::engine::AirAlertType::Co2Warning => {
                             ("co2_warning", ALERT_CO2_WARNING)
@@ -533,8 +531,7 @@ impl WohlHub {
                 self.bridge_reading(ReadingKind::Contact, id, if open { 1 } else { 0 }, time);
 
                 let result = self.door.process_event(id, open, time);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_door::engine::DoorAlertType::OpenTooLong => {
                             ("door_open_too_long", ALERT_DOOR_OPEN_TOO_LONG)
@@ -570,8 +567,7 @@ impl WohlHub {
                 self.bridge_reading(ReadingKind::Power, circuit, watts as i64, time);
 
                 let result = self.power.process_reading(circuit, watts, time);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_power::engine::PowerAlertType::OverConsumption => {
                             ("overconsumption", ALERT_OVERCONSUMPTION)
@@ -611,14 +607,16 @@ impl WohlHub {
 
                 let tick_result = self.scheduler.process_tick(minor % 60, major);
 
-                for i in 0..tick_result.action_count as usize {
-                    let action = &tick_result.actions[i];
+                for action in tick_result
+                    .actions
+                    .iter()
+                    .take(tick_result.action_count as usize)
+                {
                     match action.target_channel {
                         // Channel 1: health check
                         1 => {
                             let hs_result = self.health.check_health(time);
-                            for j in 0..hs_result.alert_count as usize {
-                                let ha = &hs_result.alerts[j];
+                            for ha in hs_result.alerts.iter().take(hs_result.alert_count as usize) {
                                 alerts.push(AlertOutput {
                                     alert: "health_miss".to_string(),
                                     zone: None,
@@ -634,8 +632,11 @@ impl WohlHub {
                         // Channel 2: door timeout check
                         2 => {
                             let door_result = self.door.check_timeouts(time);
-                            for j in 0..door_result.alert_count as usize {
-                                let da = &door_result.alerts[j];
+                            for da in door_result
+                                .alerts
+                                .iter()
+                                .take(door_result.alert_count as usize)
+                            {
                                 let zone = da.zone_id;
                                 if self.try_dispatch(zone, ALERT_DOOR_OPEN_TOO_LONG, time) {
                                     alerts.push(AlertOutput {

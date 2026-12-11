@@ -84,6 +84,15 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 #   current API surface entirely. Three workspace members resolve to
 #   this repo via the git dep: rs-matter, rs-matter-codegen,
 #   rs-matter-macros. See DESIGN.md §3 in wohl-matter-bridge.
+#
+# pulseengine/rivet — rivet-yaml (wohl#65), pinned by rev in
+#   crates/wohl-hub/Cargo.toml (the commit the v0.44.0 tag points at).
+#   Not on crates.io yet; drop this entry when it is.
+# pulseengine/rowan — transitive of rivet-yaml (rivet's CST layer uses the
+#   pulseengine rowan fork); the exact commit is pinned through rivet's own
+#   manifest and this workspace's Cargo.lock.
 allow-git = [
     "https://github.com/project-chip/rs-matter",
+    "https://github.com/pulseengine/rivet",
+    "https://github.com/pulseengine/rowan",
 ]

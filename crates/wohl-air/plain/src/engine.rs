@@ -259,12 +259,9 @@ mod tests {
             voc_index: 30,
             time: 100,
         });
-        let mut found = false;
-        for j in 0..r.alert_count as usize {
-            if r.alerts[j].alert_type == AirAlertType::Pm25Warning {
-                found = true;
-            }
-        }
+        let found = r.alerts[..r.alert_count as usize]
+            .iter()
+            .any(|a| a.alert_type == AirAlertType::Pm25Warning);
         assert!(found);
     }
 
@@ -279,12 +276,9 @@ mod tests {
             voc_index: 250,
             time: 100,
         });
-        let mut found = false;
-        for j in 0..r.alert_count as usize {
-            if r.alerts[j].alert_type == AirAlertType::VocWarning {
-                found = true;
-            }
-        }
+        let found = r.alerts[..r.alert_count as usize]
+            .iter()
+            .any(|a| a.alert_type == AirAlertType::VocWarning);
         assert!(found);
     }
 
