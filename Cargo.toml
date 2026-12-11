@@ -16,7 +16,6 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/pulseengine/wohl"
@@ -27,12 +26,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [workspace.dependencies]
 relay-lc = { path = "../relay/crates/relay-lc" }
-relay-sc = { path = "../relay/crates/relay-sc" }
 relay-sch = { path = "../relay/crates/relay-sch" }
 relay-hs = { path = "../relay/crates/relay-hs" }
 relay-ds = { path = "../relay/crates/relay-ds" }
-relay-hk = { path = "../relay/crates/relay-hk" }
-relay-tbl = { path = "../relay/crates/relay-tbl" }
 relay-cs = { path = "../relay/crates/relay-cs" }
 relay-to = { path = "../relay/crates/relay-to" }
 relay-ccsds = { path = "../relay/crates/relay-ccsds" }
@@ -42,6 +38,5 @@ wohl-air = { path = "crates/wohl-air" }
 wohl-door = { path = "crates/wohl-door" }
 wohl-power = { path = "crates/wohl-power" }
 wohl-alert = { path = "crates/wohl-alert" }
-wohl-ota = { path = "crates/wohl-ota" }
 wohl-matter-bridge = { path = "crates/wohl-matter-bridge" }
 proptest = "1"
