@@ -25,7 +25,7 @@ property set Wohl_Properties is
   Expected_Battery_Life_Years: aadlreal applies to (system);
 
   -- ── Deployment-time metadata (sensor-to-location mapping) ──
-  -- These carry the same information as wohl.toml but live in the
+  -- These carry the same information as wohl.yaml but live in the
   -- AADL model so fault-tree and deployment analyses can reason about
   -- which zone loses coverage when a node fails.
 

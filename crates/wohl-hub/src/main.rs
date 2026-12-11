@@ -19,7 +19,7 @@ use wohl_matter_bridge::{
 
 #[allow(
     dead_code,
-    reason = "TOML schema; `scheduler` wired when firmware-AADL scheduler thread lands, `alerts` wired by Track D (wohl-alert Verus dedup)"
+    reason = "config schema; `scheduler` wired when firmware-AADL scheduler thread lands, `alerts` wired by Track D (wohl-alert Verus dedup)"
 )]
 #[derive(Deserialize, Clone, Debug)]
 struct HubConfig {
@@ -27,7 +27,7 @@ struct HubConfig {
     #[serde(default)]
     zones: Vec<ZoneConfig>,
     #[serde(default)]
-    contacts: Vec<ContactConfigToml>,
+    contacts: Vec<ContactConfigFile>,
     alerts: Option<AlertConfig>,
 }
 
@@ -42,7 +42,7 @@ struct SchedulerConfig {
 
 #[allow(
     dead_code,
-    reason = "TOML schema; `name` is for CLI display, remaining fields are mostly already consumed"
+    reason = "config schema; `name` is for CLI display, remaining fields are mostly already consumed"
 )]
 #[derive(Deserialize, Clone, Debug)]
 struct ZoneConfig {
@@ -59,9 +59,9 @@ struct ZoneConfig {
     power_spike: Option<u32>,
 }
 
-#[allow(dead_code, reason = "TOML schema; `name` is for CLI display")]
+#[allow(dead_code, reason = "config schema; `name` is for CLI display")]
 #[derive(Deserialize, Clone, Debug)]
-struct ContactConfigToml {
+struct ContactConfigFile {
     id: u32,
     zone: u32,
     name: String,
@@ -408,8 +408,7 @@ impl WohlHub {
                 self.bridge_reading(ReadingKind::Temperature, zone, value as i64, time);
 
                 let result = self.temp.process_reading(zone, value, time);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_temp::engine::TempAlertType::Freeze => ("freeze", ALERT_FREEZE),
                         wohl_temp::engine::TempAlertType::Overheat => ("overheat", ALERT_OVERHEAT),
@@ -489,8 +488,7 @@ impl WohlHub {
                     time,
                 };
                 let result = self.air.process_reading(reading);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_air::engine::AirAlertType::Co2Warning => {
                             ("co2_warning", ALERT_CO2_WARNING)
@@ -533,8 +531,7 @@ impl WohlHub {
                 self.bridge_reading(ReadingKind::Contact, id, if open { 1 } else { 0 }, time);
 
                 let result = self.door.process_event(id, open, time);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_door::engine::DoorAlertType::OpenTooLong => {
                             ("door_open_too_long", ALERT_DOOR_OPEN_TOO_LONG)
@@ -570,8 +567,7 @@ impl WohlHub {
                 self.bridge_reading(ReadingKind::Power, circuit, watts as i64, time);
 
                 let result = self.power.process_reading(circuit, watts, time);
-                for i in 0..result.alert_count as usize {
-                    let a = &result.alerts[i];
+                for a in result.alerts.iter().take(result.alert_count as usize) {
                     let (alert_name, alert_code) = match a.alert_type {
                         wohl_power::engine::PowerAlertType::OverConsumption => {
                             ("overconsumption", ALERT_OVERCONSUMPTION)
@@ -611,14 +607,16 @@ impl WohlHub {
 
                 let tick_result = self.scheduler.process_tick(minor % 60, major);
 
-                for i in 0..tick_result.action_count as usize {
-                    let action = &tick_result.actions[i];
+                for action in tick_result
+                    .actions
+                    .iter()
+                    .take(tick_result.action_count as usize)
+                {
                     match action.target_channel {
                         // Channel 1: health check
                         1 => {
                             let hs_result = self.health.check_health(time);
-                            for j in 0..hs_result.alert_count as usize {
-                                let ha = &hs_result.alerts[j];
+                            for ha in hs_result.alerts.iter().take(hs_result.alert_count as usize) {
                                 alerts.push(AlertOutput {
                                     alert: "health_miss".to_string(),
                                     zone: None,
@@ -634,8 +632,11 @@ impl WohlHub {
                         // Channel 2: door timeout check
                         2 => {
                             let door_result = self.door.check_timeouts(time);
-                            for j in 0..door_result.alert_count as usize {
-                                let da = &door_result.alerts[j];
+                            for da in door_result
+                                .alerts
+                                .iter()
+                                .take(door_result.alert_count as usize)
+                            {
                                 let zone = da.zone_id;
                                 if self.try_dispatch(zone, ALERT_DOOR_OPEN_TOO_LONG, time) {
                                     alerts.push(AlertOutput {
@@ -679,8 +680,8 @@ impl WohlHub {
 ///   1. `--config <path>` on the command line (used by the systemd unit
 ///      and the Docker entrypoint)
 ///   2. `WOHL_CONFIG=<path>` environment variable
-///   3. the historical search list (`wohl.toml`, then
-///      `crates/wohl-hub/wohl.toml`) — kept for `cargo run` workflows
+///   3. the historical search list (`wohl.yaml`, then
+///      `crates/wohl-hub/wohl.yaml`) — kept for `cargo run` workflows
 fn explicit_config_path() -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -703,13 +704,19 @@ fn load_config() -> HubConfig {
     // booting with defaults.
     if let Some(path) = explicit_config_path() {
         match std::fs::read_to_string(&path) {
-            Ok(content) => match toml::from_str::<HubConfig>(&content) {
+            Ok(content) => match rivet_yaml::from_str::<HubConfig>(&content) {
                 Ok(config) => {
                     eprintln!("[wohl-hub] loaded config from {}", path);
                     return config;
                 }
                 Err(e) => {
                     eprintln!("[wohl-hub] fatal: error parsing {}: {}", path, e);
+                    if path.ends_with(".toml") {
+                        eprintln!(
+                            "[wohl-hub] hint: the hub config is YAML now (wohl#65); \
+                             convert this file — see the migration recipe in docs/INSTALL.md"
+                        );
+                    }
                     std::process::exit(2);
                 }
             },
@@ -720,11 +727,11 @@ fn load_config() -> HubConfig {
         }
     }
 
-    let config_paths = ["wohl.toml", "crates/wohl-hub/wohl.toml"];
+    let config_paths = ["wohl.yaml", "crates/wohl-hub/wohl.yaml"];
 
     for path in &config_paths {
         if let Ok(content) = std::fs::read_to_string(path) {
-            match toml::from_str::<HubConfig>(&content) {
+            match rivet_yaml::from_str::<HubConfig>(&content) {
                 Ok(config) => {
                     eprintln!("[wohl-hub] loaded config from {}", path);
                     return config;
@@ -783,7 +790,7 @@ fn default_config() -> HubConfig {
                 power_spike: Some(10000),
             },
         ],
-        contacts: vec![ContactConfigToml {
+        contacts: vec![ContactConfigFile {
             id: 1,
             zone: 1,
             name: "front_door".to_string(),
@@ -799,8 +806,8 @@ fn default_config() -> HubConfig {
 }
 
 #[cfg(test)]
-fn config_from_str(s: &str) -> Result<HubConfig, toml::de::Error> {
-    toml::from_str(s)
+fn config_from_str(s: &str) -> Result<HubConfig, rivet_yaml::Error> {
+    rivet_yaml::from_str(s)
 }
 
 // ── CCSDS sensor packet → SensorEvent mapping ──────────────────
@@ -994,30 +1001,30 @@ mod tests {
 
     #[test]
     fn test_config_loading() {
-        let toml_str = r#"
-[scheduler]
-tick_rate_ms = 500
+        let yaml_str = r#"
+scheduler:
+  tick_rate_ms: 500
 
-[[zones]]
-id = 1
-name = "kitchen"
-sensors = ["temp", "water"]
-temp_freeze = -100
-temp_overheat = 5000
+zones:
+  - id: 1
+    name: kitchen
+    sensors: [temp, water]
+    temp_freeze: -100
+    temp_overheat: 5000
 
-[[contacts]]
-id = 1
-zone = 1
-name = "front_door"
-max_open_sec = 120
-night_start = 23
-night_end = 5
+contacts:
+  - id: 1
+    zone: 1
+    name: front_door
+    max_open_sec: 120
+    night_start: 23
+    night_end: 5
 
-[alerts]
-rate_limit_per_minute = 5
-dedup_cooldown_sec = 60
+alerts:
+  rate_limit_per_minute: 5
+  dedup_cooldown_sec: 60
 "#;
-        let config = config_from_str(toml_str).expect("valid toml");
+        let config = config_from_str(yaml_str).expect("valid yaml");
         assert_eq!(config.zones.len(), 1);
         assert_eq!(config.zones[0].name, "kitchen");
         assert_eq!(config.zones[0].temp_freeze, Some(-100));
@@ -1034,6 +1041,20 @@ dedup_cooldown_sec = 60
         let config = default_config();
         assert_eq!(config.zones.len(), 3);
         assert_eq!(config.contacts.len(), 1);
+    }
+
+    #[test]
+    fn test_shipped_reference_config_parses() {
+        // The repo-root wohl.yaml is the reference the install docs point
+        // at; it must stay parseable and match the documented shape.
+        let config = config_from_str(include_str!("../../../wohl.yaml")).expect("valid yaml");
+        assert_eq!(config.zones.len(), 3);
+        assert_eq!(config.zones[0].sensors, ["temp", "water", "air"]);
+        assert_eq!(config.contacts.len(), 1);
+        assert_eq!(
+            config.alerts.as_ref().unwrap().dedup_cooldown_sec,
+            Some(300)
+        );
     }
 
     #[test]

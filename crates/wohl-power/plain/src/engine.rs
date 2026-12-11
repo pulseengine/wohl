@@ -236,12 +236,9 @@ mod tests {
         m.register_circuit(make_config(1));
         m.process_reading(1, 1000, 100);
         let r = m.process_reading(1, 15000, 200);
-        let mut found = false;
-        for j in 0..r.alert_count as usize {
-            if r.alerts[j].alert_type == PowerAlertType::Spike {
-                found = true;
-            }
-        }
+        let found = r.alerts[..r.alert_count as usize]
+            .iter()
+            .any(|a| a.alert_type == PowerAlertType::Spike);
         assert!(found);
     }
 

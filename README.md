@@ -26,7 +26,7 @@ All component cores are `no_std`, `no_alloc`, and verified by Kani bounded model
 The `wohl-hub` orchestrator is published as a 4-target release tarball
 (`aarch64`/`x86_64` for Linux + macOS) with cosign-signed checksums and
 SLSA build provenance. Installing on a Raspberry Pi takes three steps:
-download + verify the tarball, drop in `/etc/wohl/wohl.toml`, enable
+download + verify the tarball, drop in `/etc/wohl/wohl.yaml`, enable
 the systemd unit at `deploy/systemd/wohl-hub.service`. See
 [docs/INSTALL.md](docs/INSTALL.md) for the full walkthrough plus the
 Docker / Compose alternative.

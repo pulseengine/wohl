@@ -78,8 +78,8 @@ sudo install -d -m 0755 /etc/wohl
 
 # 5. Drop in a config (use the in-repo example as a starting point)
 sudo curl -fsSL \
-    "https://raw.githubusercontent.com/pulseengine/wohl/${VERSION}/wohl.toml" \
-    -o /etc/wohl/wohl.toml
+    "https://raw.githubusercontent.com/pulseengine/wohl/${VERSION}/wohl.yaml" \
+    -o /etc/wohl/wohl.yaml
 
 # 6. Install + enable the systemd unit
 sudo curl -fsSL \
@@ -95,7 +95,7 @@ journalctl -u wohl-hub -f
 You should see:
 
 ```
-[wohl-hub] loaded config from /etc/wohl/wohl.toml
+[wohl-hub] loaded config from /etc/wohl/wohl.yaml
 [wohl-hub] ready — reading sensor events from stdin
 ```
 
@@ -143,27 +143,27 @@ build bit-for-bit (modulo timestamps).
 
 The hub loads its config from (in order):
 
-1. The path passed via `--config /path/to/wohl.toml`
+1. The path passed via `--config /path/to/wohl.yaml`
 2. The `WOHL_CONFIG` environment variable
-3. `./wohl.toml` (cwd) — kept for `cargo run` workflows
-4. `./crates/wohl-hub/wohl.toml` — same, for in-repo development
+3. `./wohl.yaml` (cwd) — kept for `cargo run` workflows
+4. `./crates/wohl-hub/wohl.yaml` — same, for in-repo development
 
 If an explicit `--config` or `$WOHL_CONFIG` path is set and the file is
 missing or invalid, the hub exits with status 2 (this is deliberate —
 we want systemd to restart and surface the error rather than silently
 boot with defaults).
 
-The example `wohl.toml` at the repo root is the reference and is the
+The example `wohl.yaml` at the repo root is the reference and is the
 file installed by the quick-install script above. Its sections:
 
 | Section | Purpose |
 |---|---|
-| `[scheduler]` | Tick rate for the housekeeping scheduler (default 1 Hz). |
-| `[[zones]]` | One entry per monitored zone (kitchen / bathroom / basement / …). Each zone enables a subset of monitors via `sensors = ["temp", "water", "air", "power"]` and sets thresholds (`temp_freeze`, `co2_critical`, `power_max_watts`, …). |
-| `[[contacts]]` | One entry per door/window contact, with `max_open_sec` and `night_start` / `night_end` for the after-hours alert. |
-| `[alerts]` | Dispatcher tuning: `rate_limit_per_minute`, `dedup_cooldown_sec`. |
+| `scheduler:` | Tick rate for the housekeeping scheduler (default 1 Hz). |
+| `zones:` | One entry per monitored zone (kitchen / bathroom / basement / …). Each zone enables a subset of monitors via `sensors: [temp, water, air, power]` and sets thresholds (`temp_freeze`, `co2_critical`, `power_max_watts`, …). |
+| `contacts:` | One entry per door/window contact, with `max_open_sec` and `night_start` / `night_end` for the after-hours alert. |
+| `alerts:` | Dispatcher tuning: `rate_limit_per_minute`, `dedup_cooldown_sec`. |
 
-Edit `/etc/wohl/wohl.toml`, then `sudo systemctl restart wohl-hub` to
+Edit `/etc/wohl/wohl.yaml`, then `sudo systemctl restart wohl-hub` to
 pick up the change. The hub does not yet watch the file or hot-reload.
 
 ---
@@ -183,7 +183,7 @@ git clone https://github.com/pulseengine/wohl.git
 
 cd wohl/deploy/docker
 mkdir -p config
-cp ../../wohl.toml config/wohl.toml   # edit as needed
+cp ../../wohl.yaml config/wohl.yaml   # edit as needed
 
 docker compose up -d --build
 docker compose logs -f wohl-hub
@@ -194,7 +194,7 @@ Until then the Compose file builds locally; expect ~3 min the first
 time on a Pi 4, ~30 s on a MiniPC.
 
 To switch a Compose deployment to CCSDS input, edit the `services:
-wohl-hub:` block to add `command: ["--config", "/etc/wohl/wohl.toml", "--ccsds"]`
+wohl-hub:` block to add `command: ["--config", "/etc/wohl/wohl.yaml", "--ccsds"]`
 (which overrides the image ENTRYPOINT's args).
 
 ---
@@ -237,7 +237,7 @@ on a production hub.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `[wohl-hub] fatal: cannot read /etc/wohl/wohl.toml: No such file` and the unit restarts in a loop | Step 5 of the install skipped | Create the file, or run with `--config /path/to/your.toml`. |
+| `[wohl-hub] fatal: cannot read /etc/wohl/wohl.yaml: No such file` and the unit restarts in a loop | Step 5 of the install skipped | Create the file, or run with `--config /path/to/your.yaml`. |
 | `failed to load manifest for dependency 'relay-lc'` during source build | The `relay/` sibling is missing | `git clone https://github.com/pulseengine/relay.git ../relay`. |
 | Unit enters `failed` state after 5 fast restarts | Crash loop hit `StartLimitBurst=5` within 60 s | `journalctl -u wohl-hub -p err` to see the underlying crash; fix the config, then `systemctl reset-failed wohl-hub && systemctl start wohl-hub`. |
 | `Permission denied` writing to `/var/lib/wohl` | Directory not owned by the `wohl` user | `sudo chown -R wohl:wohl /var/lib/wohl`. |
@@ -282,9 +282,21 @@ sudo systemctl start wohl-hub
 ```
 
 The config schema is intentionally additive — new release tarballs
-should accept your existing `wohl.toml` unchanged. If a breaking change
+should accept your existing `wohl.yaml` unchanged. If a breaking change
 ever lands it will be called out in the release notes with a migration
 recipe.
+
+### Migrating a pre-YAML config (`wohl.toml`)
+
+Releases before the rivet-yaml switch (wohl#65) read `/etc/wohl/wohl.toml`
+in TOML. The schema is unchanged — only the syntax moved, and the hub
+prints a hint if it is pointed at a `.toml` file. To migrate by hand:
+TOML `[scheduler]` / `[alerts]` tables become `scheduler:` / `alerts:`
+mappings, each `[[zones]]` / `[[contacts]]` entry becomes a `- ` list
+item under `zones:` / `contacts:`, and `key = value` becomes
+`key: value` (strings need no quotes). The repo-root `wohl.yaml` is the
+converted reference of the old example. Then update the path in the
+systemd unit or Compose file to `/etc/wohl/wohl.yaml`.
 
 For Docker deployments, swap the image tag in `docker-compose.yml` and
 `docker compose up -d` — Compose recreates the container with the new

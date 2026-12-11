@@ -32,8 +32,8 @@ services:
     tty: false
     volumes:
       # Operator-edited config at the standard /etc/wohl path.
-      # Drop a real wohl.toml into ./config/ next to this file.
-      - ./config/wohl.toml:/etc/wohl/wohl.toml:ro
+      # Drop a real wohl.yaml into ./config/ next to this file.
+      - ./config/wohl.yaml:/etc/wohl/wohl.yaml:ro
       # Persistent state — wohl-hub will write dedup snapshots and
       # housekeeping data here in upcoming work. Volume-backed so it
       # survives `docker compose down && up`.
