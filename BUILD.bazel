@@ -131,8 +131,16 @@ wit_library(
 
 rust_wasm_component_bindgen(
     name = "wohl-door",
-    srcs = ["crates/wohl-door/src/wasm_component.rs"],
-    deps = [":wohl-door-engine"],
+    srcs = [
+        "crates/wohl-door/src/wasm_component.rs",
+        "crates/wohl-door/src/wasm_component_nostd.rs",
+    ],
+    crate_root = "crates/wohl-door/src/wasm_component_nostd.rs",
+    no_std = True,
+    deps = [
+        ":wohl-nostd",
+        ":wohl-door-engine",
+    ],
     wit = ":wohl_door_watch_wit",
     wasi_version = "p3",
     profiles = ["release"],
@@ -324,5 +332,10 @@ validate_component(
 no_wasi_imports(
     name = "no-wasi-imports-wohl-temp",
     component = ":wohl-temp",
+)
+
+no_wasi_imports(
+    name = "no-wasi-imports-wohl-door",
+    component = ":wohl-door",
 )
 
