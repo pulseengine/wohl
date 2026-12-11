@@ -2,7 +2,7 @@ artifacts:
   - id: SWV-PORT-001
     type: sw-verification
     title: "No-WASI-imports gate on the no_std-glue components"
-    status: proposed
+    status: approved
     description: >
       Verification measure for SWREQ-PORT-001. The no-wasi-imports
       Bazel rule (bazel/no_wasi_imports.bzl) prints the component's
@@ -14,12 +14,11 @@ artifacts:
       panic, init-once, value stability) in the workspace `cargo test`
       job.
 
-      STATUS NOTE: `proposed` until the gate's red control is observed
-      in CI (the rule against the std-glue component, which imports 14
-      WASI interfaces, must fail the build) — following this repo's
-      precedent that a verification artifact is not `approved` until
-      its mechanical evidence is wired into CI and has been watched
-      failing.
+      RED CONTROL: observed in CI run 48697219162 (branch
+      feat/140-nostd-glue): the rule against the std-glue component,
+      which imports 14 WASI interfaces, failed the build. The gate has
+      been watched failing, which this repo requires before a
+      verification artifact is `approved`.
     tags: [portability, wasm, no-std, gate]
     links:
       - type: verifies
