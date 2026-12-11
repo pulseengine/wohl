@@ -27,5 +27,9 @@ critical-section = { version = "1", features = ["std"] }
 # rand_core (0.10, matching rs-matter's rustcrypto stack at d223ca4) so @wohl_crates
 # exposes it for the SeamRand in wohl-matter-core-composed (C4c entropy seam).
 rand_core = "0.10"
+# linked_list_allocator (no default features: the raw Heap, no spinlock)
+# so @wohl_crates exposes it for //:wohl-nostd — the 8 KiB global
+# allocator of the no_std component glue (wohl#140 part 2).
+linked_list_allocator = { version = "0.10", default-features = false }
 [workspace]
 resolver = "3"

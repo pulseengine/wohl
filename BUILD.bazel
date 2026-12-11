@@ -1,4 +1,5 @@
 load("@rules_wasm_component//rust:defs.bzl", "rust_wasm_component_bindgen")
+load("//bazel:no_wasi_imports.bzl", "no_wasi_imports")
 load("//bazel:validate_component.bzl", "validate_component")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@rules_wasm_component//wac:defs.bzl", "wac_plug")
@@ -34,6 +35,18 @@ package(default_visibility = ["//visibility:public"])
     for c in ("air", "alert", "door", "leak", "power", "temp")
 ]
 
+# no_std glue support (wohl#140 part 2): single-threaded Mutex/OnceLock
+# shims plus the component build's global allocator and panic handler,
+# so the binding glue stops linking std and the components import no
+# WASI interfaces.
+rust_library(
+    name = "wohl-nostd",
+    srcs = glob(["crates/wohl-nostd/src/**/*.rs"]),
+    crate_name = "wohl_nostd",
+    edition = "2024",
+    deps = ["@wohl_crates//:linked_list_allocator"],
+)
+
 # ═══════════════════════════════════════════════════════════════
 # Water Leak Detector
 # ═══════════════════════════════════════════════════════════════
@@ -67,8 +80,19 @@ wit_library(
 
 rust_wasm_component_bindgen(
     name = "wohl-temp",
-    srcs = ["crates/wohl-temp/src/wasm_component.rs"],
-    deps = [":wohl-temp-engine"],
+    srcs = [
+        "crates/wohl-temp/src/wasm_component.rs",
+        "crates/wohl-temp/src/wasm_component_nostd.rs",
+    ],
+    crate_root = "crates/wohl-temp/src/wasm_component_nostd.rs",
+    # The wrapper crate drops std and defines cabi_realloc on alloc
+    # (rules_wasm_component#796); wohl-nostd supplies the allocator and
+    # panic handler on wasm32.
+    no_std = True,
+    deps = [
+        ":wohl-nostd",
+        ":wohl-temp-engine",
+    ],
     wit = ":wohl_temperature_wit",
     wasi_version = "p3",
     profiles = ["release"],
@@ -292,5 +316,13 @@ validate_component(
 validate_component(
     name = "validate-wohl-alert",
     component = ":wohl-alert",
+)
+
+# Portability gate (wohl#140 part 2): the no_std-glue components must
+# import no WASI interfaces. Extended per component as the no_std glue
+# rolls out; temp is the first.
+no_wasi_imports(
+    name = "no-wasi-imports-wohl-temp",
+    component = ":wohl-temp",
 )
 
