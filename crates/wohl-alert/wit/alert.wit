@@ -18,13 +18,13 @@ interface alert {
     }
 
     /// Initialize the alert dispatcher. Returns error string on failure.
-    init: func() -> result<_, string>;
+    init: async func() -> result<_, string>;
 
     /// Process an incoming alert. Returns dispatch decision.
-    process-alert: func(zone-id: u32, alert-type: u8, time: u64) -> dispatch-result;
+    process-alert: async func(zone-id: u32, alert-type: u8, time: u64) -> dispatch-result;
 
     /// Clear expired entries from the dedup window.
-    clear-expired: func(current-time: u64);
+    clear-expired: async func(current-time: u64);
 }
 
 world wohl-alert-dispatcher {

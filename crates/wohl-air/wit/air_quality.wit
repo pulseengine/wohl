@@ -45,13 +45,13 @@ interface air-quality {
     }
 
     /// Initialize the air quality monitor. Returns error string on failure.
-    init: func() -> result<_, string>;
+    init: async func() -> result<_, string>;
 
     /// Register a zone with thresholds. Returns false if table full.
-    register-zone: func(config: air-config) -> bool;
+    register-zone: async func(config: air-config) -> bool;
 
     /// Process an air quality reading. Returns any triggered alerts.
-    process-reading: func(reading: air-reading) -> list<air-alert>;
+    process-reading: async func(reading: air-reading) -> list<air-alert>;
 }
 
 world wohl-air-quality {

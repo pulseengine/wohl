@@ -17,16 +17,16 @@ interface leak {
     }
 
     /// Initialize the leak detector. Returns error string on failure.
-    init: func() -> result<_, string>;
+    init: async func() -> result<_, string>;
 
     /// Register a zone for monitoring. Returns false if table full.
-    register-zone: func(zone-id: u32) -> bool;
+    register-zone: async func(zone-id: u32) -> bool;
 
     /// Process a water sensor event. Returns the resulting action.
-    process-event: func(zone-id: u32, wet: bool, timestamp-sec: u64) -> leak-action;
+    process-event: async func(zone-id: u32, wet: bool, timestamp-sec: u64) -> leak-action;
 
     /// Check if any registered zone is currently wet.
-    any-wet: func() -> bool;
+    any-wet: async func() -> bool;
 }
 
 world wohl-leak {
