@@ -1,4 +1,5 @@
 load("@rules_wasm_component//rust:defs.bzl", "rust_wasm_component_bindgen")
+load("//bazel:no_wasi_imports.bzl", "no_wasi_imports")
 load("//bazel:validate_component.bzl", "validate_component")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@rules_wasm_component//wac:defs.bzl", "wac_plug")
@@ -292,5 +293,13 @@ validate_component(
 validate_component(
     name = "validate-wohl-alert",
     component = ":wohl-alert",
+)
+
+# Portability gate (wohl#140 part 2): the no_std-glue components must
+# import no WASI interfaces. Extended per component as the no_std glue
+# rolls out; temp is the first.
+no_wasi_imports(
+    name = "no-wasi-imports-wohl-temp",
+    component = ":wohl-temp",
 )
 

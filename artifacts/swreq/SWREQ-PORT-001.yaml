@@ -1,0 +1,35 @@
+artifacts:
+  - id: SWREQ-PORT-001
+    type: sw-req
+    title: "Monitor components import no WASI interfaces"
+    status: implemented
+    description: >
+      A monitor component shall import no WASI interface: its world may
+      import only the canonical P3 async built-ins every component host
+      provides. The verified engines are no_std, but a std binding glue
+      links wasi-libc and imports 14 WASI 0.2/0.3 interfaces
+      (wasi:io/*, wasi:cli/*, wasi:clocks/*) that no monitor calls,
+      which keeps the components off hosts without WASI - the
+      STM32H7/Gale hub target and the external STM32F429 deployment
+      reported in wohl#140. The glue therefore builds as no_std +
+      alloc: single-threaded Mutex/OnceLock shims, a fixed 8 KiB
+      global allocator and a panic handler (crates/wohl-nostd), with
+      the binding glue itself unchanged. Rolled out one component at a
+      time; wohl-temp is the first.
+    tags: [portability, wasm, no-std]
+    fields:
+      req-type: constraint
+      priority: must
+      verification-criteria: >
+        The no-wasi-imports Bazel rule prints the component's world
+        with the pinned wasm-tools and fails the build on any "import
+        wasi:" line; it runs inside bazel build //:all per gated
+        component. Red control: the rule against the std-glue
+        component (14 WASI imports) fails. Kill criterion: a gated
+        component needing a real WASI interface (e.g. a clock) - then
+        the requirement narrows to the interfaces the hub actually
+        provides instead of none, with the rule's pattern updated in
+        the same change.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-008
