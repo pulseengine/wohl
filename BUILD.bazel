@@ -111,8 +111,16 @@ wit_library(
 
 rust_wasm_component_bindgen(
     name = "wohl-air",
-    srcs = ["crates/wohl-air/src/wasm_component.rs"],
-    deps = [":wohl-air-engine"],
+    srcs = [
+        "crates/wohl-air/src/wasm_component.rs",
+        "crates/wohl-air/src/wasm_component_nostd.rs",
+    ],
+    crate_root = "crates/wohl-air/src/wasm_component_nostd.rs",
+    no_std = True,
+    deps = [
+        ":wohl-nostd",
+        ":wohl-air-engine",
+    ],
     wit = ":wohl_air_quality_wit",
     wasi_version = "p3",
     profiles = ["release"],
@@ -350,5 +358,10 @@ no_wasi_imports(
 no_wasi_imports(
     name = "no-wasi-imports-wohl-alert",
     component = ":wohl-alert",
+)
+
+no_wasi_imports(
+    name = "no-wasi-imports-wohl-air",
+    component = ":wohl-air",
 )
 
