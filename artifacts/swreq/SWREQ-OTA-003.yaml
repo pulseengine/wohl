@@ -22,7 +22,17 @@ artifacts:
         - the floor advances only on confirm_swap (to the confirmed
           image's version, never backwards), so an unconfirmed update can
           still be legitimately rolled back, and a rolled-back image's
-          version never becomes the floor.
+          version never becomes the floor;
+        - while a swap awaits confirmation, no new download may start
+          (UnconfirmedSwap): the standby slot is the rollback slot during
+          that window, so writing into it would let a rollback activate
+          unverified flash, and a chained swap would skip the floor
+          advance;
+        - the unconfirmed-swap state (previous slot, promoted version) is
+          exposed for persistence and restored through the constructor,
+          so a reset inside the confirm window does not silently drop the
+          pending floor advance; confirm_swap with nothing to confirm is
+          a distinct error (NothingToConfirm), never a silent success.
       Raised by security review of the SWREQ-OTA-002 change and adopted
       while the manifest wire format is still unbuilt, for the same
       reason as decision pqc-ota-agile: adding the fields later would be
@@ -39,10 +49,17 @@ artifacts:
         floor moves only on confirm_swap and the confirmed version is
         itself refused afterwards (replay); rollback keeps the floor and
         a later confirm_swap does not smuggle the rolled-back version in.
-        Kani proofs OTA-P08 (Ready iff version strictly above the floor,
-        for any floor and any version; the floor never moves in verify)
-        and OTA-P09 (any foreign target never reaches Ready). CI job
-        "Kani: wohl-ota" gates the proofs.
+        During an unconfirmed swap any download attempt is refused and
+        rollback stays sound; the persisted swap state restored through
+        the constructor lets confirm advance the floor after a reset,
+        while confirming without it is a distinct error. Kani proofs
+        OTA-P08 (Ready iff version strictly above the floor, for any
+        floor and any version; the floor never moves in verify), OTA-P09
+        (any foreign target never reaches Ready) and OTA-P10 (no download
+        starts while a swap is unconfirmed, for any manifest; resolving
+        by confirm moves the floor to exactly the promoted version,
+        resolving by rollback leaves it). CI job "Kani: wohl-ota" gates
+        the proofs.
     links:
       - type: derives-from
         target: SYSREQ-WOHL-008

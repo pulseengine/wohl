@@ -84,7 +84,7 @@ mod tests {
         let m = signed_manifest(&key, digest);
         let verifier = Ed25519Verifier::new(key.verifying_key().to_bytes());
 
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         run_update(&mut core, m);
         core.verify(&verifier, &digest).unwrap();
         assert_eq!(core.state(), OtaState::Ready { slot: Slot::B });
@@ -112,7 +112,7 @@ mod tests {
             (tampered_size, digest),
             (tampered_sig, digest),
         ] {
-            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
             core.start_download(m).unwrap();
             let mut left = m.size_bytes;
             while left > 0 {
@@ -132,7 +132,7 @@ mod tests {
         let other = SigningKey::from_bytes(&[0x43u8; 32]);
         let wrong_verifier = Ed25519Verifier::new(other.verifying_key().to_bytes());
         let m = signed_manifest(&key, digest);
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         run_update(&mut core, m);
         assert_eq!(
             core.verify(&wrong_verifier, &digest),

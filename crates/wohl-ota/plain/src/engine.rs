@@ -31,6 +31,9 @@
 //!   (SWREQ-OTA-003)
 //! - **OTA-P09** — a manifest for a different hardware target never
 //!   reaches `Ready`, even correctly signed (SWREQ-OTA-003)
+//! - **OTA-P10** — while a swap is unconfirmed, no new download can start,
+//!   so the slot a `rollback` would activate is never overwritten and
+//!   swaps cannot chain past the floor (SWREQ-OTA-003)
 //!
 //! Signature verification is abstracted via [`SignatureVerifier`]. The
 //! real Ed25519 backend is [`crate::ed25519::Ed25519Verifier`] (feature
@@ -286,8 +289,19 @@ pub enum OtaError {
     BadImageDigest,
     /// `finish_download` called before all bytes were received.
     Incomplete,
-    /// `rollback` called with no swap to revert (no recorded `last_swap`).
+    /// `rollback` called with no swap to revert (no unconfirmed swap recorded).
     NothingToRollback,
+    /// `start_download` called while a swap awaits confirmation: the
+    /// standby slot is the rollback slot during that window, so writing
+    /// into it would make `rollback` activate unverified flash, and a
+    /// chained swap would skip the floor advance. Resolve with
+    /// `confirm_swap` or `rollback` first (OTA-P10, SWREQ-OTA-003).
+    UnconfirmedSwap,
+    /// `confirm_swap` called with no unconfirmed swap — the caller has
+    /// lost track of the confirm window (e.g. a reset without restoring
+    /// the persisted swap state), which would silently drop a floor
+    /// advance (SWREQ-OTA-003).
+    NothingToConfirm,
 }
 
 /// The OTA core. Holds the current active slot, the in-flight state, the
@@ -298,10 +312,14 @@ pub struct OtaCore {
     state: OtaState,
     /// Manifest of the in-flight update (None outside of a download).
     pending: Option<OtaManifest>,
-    /// The slot that was `active` *before* the most recent `swap`, while
-    /// that swap has not yet been confirmed. `Some` means a rollback is
-    /// available; `None` means there is nothing to roll back to.
-    last_swap: Option<Slot>,
+    /// The most recent swap while it has not been confirmed or rolled
+    /// back: the slot that was `active` before it, and the version it
+    /// promoted (which becomes the floor on `confirm_swap`). `Some` means
+    /// a rollback is available — and, to keep that rollback sound, no new
+    /// download may start (OTA-P10). The caller persists this across
+    /// resets and feeds it back into [`OtaCore::new`]: losing it would
+    /// silently drop the pending floor advance (fail-open).
+    unconfirmed: Option<(Slot, u32)>,
     /// The hardware this device is; manifests for any other target are
     /// refused (SWREQ-OTA-003).
     target: HwTarget,
@@ -311,25 +329,30 @@ pub struct OtaCore {
     /// caller persists it in monotonic, tamper-resistant storage and
     /// feeds it back into [`OtaCore::new`] on boot.
     min_version: u32,
-    /// Version of the image the most recent unconfirmed `swap` promoted;
-    /// becomes the new floor on `confirm_swap`.
-    swapped_version: Option<u32>,
 }
 
 impl OtaCore {
     /// Construct an OTA core with `active` as the currently-running bank,
-    /// `target` as this device's compiled-in hardware identity, and
+    /// `target` as this device's compiled-in hardware identity,
     /// `min_version` as the anti-rollback floor read from monotonic
-    /// storage (SWREQ-OTA-003).
-    pub const fn new(active: Slot, target: HwTarget, min_version: u32) -> Self {
+    /// storage, and `unconfirmed` as the persisted not-yet-confirmed swap
+    /// (from [`unconfirmed_swap`](Self::unconfirmed_swap)), if a reset
+    /// interrupted the confirm window (SWREQ-OTA-003). Passing `None`
+    /// when a swap was pending silently drops the floor advance that
+    /// `confirm_swap` would have made — the caller owns that persistence.
+    pub const fn new(
+        active: Slot,
+        target: HwTarget,
+        min_version: u32,
+        unconfirmed: Option<(Slot, u32)>,
+    ) -> Self {
         Self {
             active,
             state: OtaState::Idle,
             pending: None,
-            last_swap: None,
+            unconfirmed,
             target,
             min_version,
-            swapped_version: None,
         }
     }
 
@@ -355,7 +378,14 @@ impl OtaCore {
     /// after a `swap` and before a `confirm_swap`/`rollback`; `None`
     /// otherwise (fresh boot, or once the swap has been confirmed).
     pub fn rollback_target(&self) -> Option<Slot> {
-        self.last_swap
+        self.unconfirmed.map(|(slot, _)| slot)
+    }
+
+    /// The not-yet-confirmed swap (previous slot, promoted version), for
+    /// the caller to persist across resets and feed back into
+    /// [`OtaCore::new`] (SWREQ-OTA-003).
+    pub fn unconfirmed_swap(&self) -> Option<(Slot, u32)> {
+        self.unconfirmed
     }
 
     /// The current anti-rollback floor. The caller persists this to
@@ -366,11 +396,21 @@ impl OtaCore {
 
     /// Begin a download for the given manifest into the standby slot.
     ///
-    /// Only legal from `Idle`. The destination is **always** the standby
-    /// slot — callers cannot pick — which is what guarantees OTA-P01.
+    /// Only legal from `Idle`, and only while no swap is awaiting
+    /// confirmation: the standby slot *is* the rollback slot during that
+    /// window, so writing into it would let a later `rollback` activate
+    /// unverified flash, and chaining a second swap would skip the floor
+    /// advance (OTA-P10, SWREQ-OTA-003). Resolve the window with
+    /// [`confirm_swap`](Self::confirm_swap) or
+    /// [`rollback`](Self::rollback) first. The destination is **always**
+    /// the standby slot — callers cannot pick — which is what guarantees
+    /// OTA-P01.
     pub fn start_download(&mut self, manifest: OtaManifest) -> Result<(), OtaError> {
         if !matches!(self.state, OtaState::Idle) {
             return Err(OtaError::WrongState);
+        }
+        if self.unconfirmed.is_some() {
+            return Err(OtaError::UnconfirmedSwap);
         }
         if !manifest.is_well_formed() {
             return Err(OtaError::BadManifest);
@@ -533,7 +573,8 @@ impl OtaCore {
     /// `Ready`. After a successful swap the previous active becomes the
     /// new standby (still holds the prior image for rollback).
     ///
-    /// The pre-swap active slot is recorded in `last_swap`, opening the
+    /// The pre-swap active slot and the promoted version are recorded in
+    /// `unconfirmed`, opening the
     /// post-swap rollback window. The window is closed by either
     /// [`confirm_swap`](Self::confirm_swap) or [`rollback`](Self::rollback).
     pub fn swap(&mut self) -> Result<(), OtaError> {
@@ -550,8 +591,14 @@ impl OtaCore {
                 // `rollback` has a concrete, verified slot to revert to,
                 // and the promoted image's version so `confirm_swap` can
                 // advance the anti-rollback floor (SWREQ-OTA-003).
-                self.last_swap = Some(self.active);
-                self.swapped_version = self.pending.map(|m| m.version);
+                // `pending` is always Some in Ready; the defensive 0
+                // makes a (unreachable) missing manifest a no-op floor
+                // advance rather than a panic.
+                let promoted = match self.pending {
+                    Some(m) => m.version,
+                    None => 0,
+                };
+                self.unconfirmed = Some((self.active, promoted));
                 self.active = slot;
                 self.state = OtaState::Idle;
                 self.pending = None;
@@ -562,56 +609,59 @@ impl OtaCore {
     }
 
     /// Confirm (commit) the most recent swap, making the new firmware
-    /// permanent. Clears `last_swap` so a later `rollback` cannot revert
-    /// to a slot whose image may since have been overwritten, and
+    /// permanent. Closes the rollback window so a later `rollback` cannot
+    /// revert to a slot whose image may since have been overwritten, and
     /// advances the anti-rollback floor to the confirmed image's version
     /// — only here, so an unconfirmed update can still be rolled back
     /// (SWREQ-OTA-003). The caller persists the new floor to monotonic
     /// storage.
     ///
-    /// Idempotent: confirming with nothing pending is a harmless no-op.
-    /// Only legal from `Idle` — refusing during a download/verify keeps
-    /// the rollback window and the in-flight update from interleaving.
+    /// With no unconfirmed swap this returns
+    /// [`OtaError::NothingToConfirm`] rather than a silent `Ok`: a caller
+    /// that confirms twice, or confirms after a reset without restoring
+    /// the persisted swap, has lost track of the floor advance and must
+    /// hear about it. Only legal from `Idle` — refusing during a
+    /// download/verify keeps the rollback window and the in-flight update
+    /// from interleaving.
     pub fn confirm_swap(&mut self) -> Result<(), OtaError> {
         match self.state {
-            OtaState::Idle => {
-                self.last_swap = None;
-                if let Some(v) = self.swapped_version {
+            OtaState::Idle => match self.unconfirmed {
+                Some((_, v)) => {
                     // The floor never moves backwards, even if a caller
                     // somehow confirmed an older image.
                     if v > self.min_version {
                         self.min_version = v;
                     }
-                    self.swapped_version = None;
+                    self.unconfirmed = None;
+                    Ok(())
                 }
-                Ok(())
-            }
+                None => Err(OtaError::NothingToConfirm),
+            },
             _ => Err(OtaError::WrongState),
         }
     }
 
     /// Revert the most recent, as-yet-unconfirmed swap.
     ///
-    /// Succeeds **only** when `last_swap` is `Some` — i.e. a `swap` has
+    /// Succeeds **only** when an unconfirmed swap is recorded — i.e. a `swap` has
     /// happened and has not yet been confirmed (or already rolled back).
     /// On success it restores `active` to the recorded pre-swap slot and
-    /// clears `last_swap`, so a second `rollback` with no intervening
+    /// clears it, so a second `rollback` with no intervening
     /// `swap` fails cleanly with [`OtaError::NothingToRollback`] — it
     /// never promotes a slot that no swap ever produced.
     ///
     /// Legal only from `Idle`: we refuse to rollback mid-update to avoid
     /// losing the in-progress image, and a fresh boot (no swap) is
-    /// rejected because `last_swap` is `None`.
+    /// rejected because nothing is recorded.
     pub fn rollback(&mut self) -> Result<(), OtaError> {
         match self.state {
-            OtaState::Idle => match self.last_swap {
-                Some(prev) => {
-                    self.active = prev;
-                    self.last_swap = None;
+            OtaState::Idle => match self.unconfirmed {
+                Some((prev, _)) => {
                     // The unconfirmed image's version never becomes the
                     // floor: the floor stays where the last *confirmed*
                     // image put it (SWREQ-OTA-003).
-                    self.swapped_version = None;
+                    self.active = prev;
+                    self.unconfirmed = None;
                     Ok(())
                 }
                 None => Err(OtaError::NothingToRollback),
@@ -673,7 +723,7 @@ mod tests {
 
     /// Drive a core to `Verifying` with the given manifest.
     fn to_verifying(m: OtaManifest) -> OtaCore {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(m).unwrap();
         let mut left = m.size_bytes;
         while left > 0 {
@@ -732,7 +782,7 @@ mod tests {
         let mut over = manifest(64);
         over.sig_len = (MAX_SIG_BYTES + 1) as u16;
         assert!(!over.is_well_formed());
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         assert_eq!(core.start_download(over), Err(OtaError::BadManifest));
     }
 
@@ -788,7 +838,7 @@ mod tests {
         for stale in [0u32, 1, 4, 5] {
             let mut m = manifest(64);
             m.version = stale;
-            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 5);
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 5, None);
             core.start_download(m).unwrap();
             core.write_chunk(64).unwrap();
             core.finish_download().unwrap();
@@ -801,7 +851,7 @@ mod tests {
         }
         let mut m = manifest(64);
         m.version = 6;
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 5);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 5, None);
         core.start_download(m).unwrap();
         core.write_chunk(64).unwrap();
         core.finish_download().unwrap();
@@ -811,7 +861,7 @@ mod tests {
     // rivet: verifies SWREQ-OTA-003
     #[test]
     fn floor_advances_only_on_confirm() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         let mut m = manifest(64);
         m.version = 7;
         core.start_download(m).unwrap();
@@ -839,7 +889,7 @@ mod tests {
     // rivet: verifies SWREQ-OTA-003
     #[test]
     fn rollback_keeps_floor() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 3);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 3, None);
         let mut m = manifest(64);
         m.version = 9;
         core.start_download(m).unwrap();
@@ -850,14 +900,76 @@ mod tests {
         core.rollback().unwrap();
         // The rolled-back image's version never became the floor...
         assert_eq!(core.min_version(), 3);
-        // ...and a later confirm does not smuggle it in either.
-        core.confirm_swap().unwrap();
+        // ...and a later confirm has nothing to smuggle it in with.
+        assert_eq!(core.confirm_swap(), Err(OtaError::NothingToConfirm));
         assert_eq!(core.min_version(), 3);
+    }
+
+    // rivet: verifies SWREQ-OTA-003
+    #[test]
+    fn download_refused_during_rollback_window() {
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
+        do_swap(&mut core);
+        // Swapped but unconfirmed: the standby slot IS the rollback slot,
+        // so no new download may start (it would let a later rollback
+        // activate unverified flash, or chain a second swap past the
+        // floor).
+        let mut next = manifest(64);
+        next.version = 2;
+        assert_eq!(core.start_download(next), Err(OtaError::UnconfirmedSwap));
+        assert_eq!(core.state(), OtaState::Idle);
+        assert_eq!(core.rollback_target(), Some(Slot::A));
+        // Rollback is still sound — the slot was never written.
+        core.rollback().unwrap();
+        assert_eq!(core.active_slot(), Slot::A);
+        // With the window resolved, downloads are allowed again.
+        core.start_download(next).unwrap();
+        core.abort();
+
+        // Same via confirm: window closes, downloads allowed.
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
+        do_swap(&mut core);
+        core.confirm_swap().unwrap();
+        core.start_download(next).unwrap();
+    }
+
+    // rivet: verifies SWREQ-OTA-003
+    #[test]
+    fn unconfirmed_swap_survives_reset_via_persistence() {
+        // swap, then "reset": rebuild the core from persisted state.
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
+        let mut m = manifest(64);
+        m.version = 7;
+        core.start_download(m).unwrap();
+        core.write_chunk(64).unwrap();
+        core.finish_download().unwrap();
+        core.verify(&AlwaysAccept, &GOOD_DIGEST).unwrap();
+        core.swap().unwrap();
+        let persisted = core.unconfirmed_swap();
+        assert_eq!(persisted, Some((Slot::A, 7)));
+
+        // Rebooted core, state restored: confirm advances the floor.
+        let mut rebooted = OtaCore::new(Slot::B, TEST_TARGET, 0, persisted);
+        assert_eq!(rebooted.rollback_target(), Some(Slot::A));
+        rebooted.confirm_swap().unwrap();
+        assert_eq!(rebooted.min_version(), 7);
+
+        // Rebooted core, state restored: rollback still works and the
+        // floor stays put.
+        let mut rebooted = OtaCore::new(Slot::B, TEST_TARGET, 0, persisted);
+        rebooted.rollback().unwrap();
+        assert_eq!(rebooted.active_slot(), Slot::A);
+        assert_eq!(rebooted.min_version(), 0);
+
+        // Rebooted WITHOUT restoring: confirm says so instead of a
+        // silent Ok that would hide the lost floor advance.
+        let mut amnesiac = OtaCore::new(Slot::B, TEST_TARGET, 0, None);
+        assert_eq!(amnesiac.confirm_swap(), Err(OtaError::NothingToConfirm));
     }
 
     #[test]
     fn happy_path_swaps_active() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         assert_eq!(core.active_slot(), Slot::A);
         core.start_download(manifest(2048)).unwrap();
         assert_eq!(core.target_slot(), Some(Slot::B));
@@ -872,19 +984,19 @@ mod tests {
 
     #[test]
     fn target_slot_is_never_active() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(manifest(64)).unwrap();
         assert_ne!(core.target_slot().unwrap(), core.active_slot());
         core.abort();
 
-        let mut core = OtaCore::new(Slot::B, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::B, TEST_TARGET, 0, None);
         core.start_download(manifest(64)).unwrap();
         assert_ne!(core.target_slot().unwrap(), core.active_slot());
     }
 
     #[test]
     fn write_chunk_rejects_overflow() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(manifest(1024)).unwrap();
         core.write_chunk(1024).unwrap();
         assert_eq!(core.write_chunk(1), Err(OtaError::ChunkOverflow));
@@ -892,7 +1004,7 @@ mod tests {
 
     #[test]
     fn write_chunk_rejects_too_large() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(manifest(2 * MAX_CHUNK_BYTES)).unwrap();
         assert_eq!(
             core.write_chunk(MAX_CHUNK_BYTES + 1),
@@ -902,7 +1014,7 @@ mod tests {
 
     #[test]
     fn finish_requires_full_image() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(manifest(1024)).unwrap();
         core.write_chunk(512).unwrap();
         assert_eq!(core.finish_download(), Err(OtaError::Incomplete));
@@ -910,7 +1022,7 @@ mod tests {
 
     #[test]
     fn bad_manifest_rejected() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         assert_eq!(core.start_download(manifest(0)), Err(OtaError::BadManifest));
         assert_eq!(
             core.start_download(manifest(MAX_IMAGE_BYTES + 1)),
@@ -920,7 +1032,7 @@ mod tests {
 
     #[test]
     fn bad_signature_resets_to_idle() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(manifest(64)).unwrap();
         core.write_chunk(64).unwrap();
         core.finish_download().unwrap();
@@ -937,7 +1049,7 @@ mod tests {
     fn wrong_digest_never_reaches_ready() {
         // Correctly-signed manifest paired with a payload whose hash does
         // not match `manifest.sha256` must NOT promote to Ready.
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(manifest(64)).unwrap();
         core.write_chunk(64).unwrap();
         core.finish_download().unwrap();
@@ -955,7 +1067,7 @@ mod tests {
 
     #[test]
     fn swap_only_from_ready() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         assert_eq!(core.swap(), Err(OtaError::WrongState));
         core.start_download(manifest(64)).unwrap();
         assert_eq!(core.swap(), Err(OtaError::WrongState));
@@ -970,7 +1082,7 @@ mod tests {
 
     #[test]
     fn rollback_rejected_during_update() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.start_download(manifest(64)).unwrap();
         assert_eq!(core.rollback(), Err(OtaError::WrongState));
         core.abort();
@@ -979,7 +1091,7 @@ mod tests {
     #[test]
     fn rollback_fails_on_fresh_boot() {
         // No swap has happened — rollback must NOT flip the active slot.
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         assert_eq!(core.rollback_target(), None);
         assert_eq!(core.rollback(), Err(OtaError::NothingToRollback));
         assert_eq!(core.active_slot(), Slot::A); // unchanged
@@ -996,7 +1108,7 @@ mod tests {
 
     #[test]
     fn rollback_reverts_recorded_swap_then_fails() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         do_swap(&mut core);
         assert_eq!(core.active_slot(), Slot::B);
         assert_eq!(core.rollback_target(), Some(Slot::A));
@@ -1013,7 +1125,7 @@ mod tests {
 
     #[test]
     fn confirm_swap_closes_rollback_window() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         do_swap(&mut core);
         assert_eq!(core.rollback_target(), Some(Slot::A));
         core.confirm_swap().unwrap();
@@ -1021,13 +1133,13 @@ mod tests {
         // After confirm the new firmware is permanent — rollback refused.
         assert_eq!(core.rollback(), Err(OtaError::NothingToRollback));
         assert_eq!(core.active_slot(), Slot::B);
-        // confirm_swap is idempotent.
-        assert!(core.confirm_swap().is_ok());
+        // A second confirm has nothing to commit and says so.
+        assert_eq!(core.confirm_swap(), Err(OtaError::NothingToConfirm));
     }
 
     #[test]
     fn abort_is_always_safe() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         core.abort(); // from Idle
         core.start_download(manifest(64)).unwrap();
         core.abort();
@@ -1075,7 +1187,7 @@ mod proptests {
             initial in prop_oneof![Just(Slot::A), Just(Slot::B)],
             m in manifest_strategy(),
         ) {
-            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0, None);
             core.start_download(m).unwrap();
             prop_assert_ne!(core.target_slot().unwrap(), core.active_slot());
         }
@@ -1087,7 +1199,7 @@ mod proptests {
             m in manifest_strategy(),
             chunks in proptest::collection::vec(0u32..=MAX_CHUNK_BYTES * 2, 0..32),
         ) {
-            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
             core.start_download(m).unwrap();
             for c in chunks {
                 let _ = core.write_chunk(c);
@@ -1103,7 +1215,7 @@ mod proptests {
             initial in prop_oneof![Just(Slot::A), Just(Slot::B)],
             m in manifest_strategy(),
         ) {
-            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0, None);
             core.start_download(m).unwrap();
             // Pump bytes to completion.
             let mut left = m.size_bytes;
@@ -1135,7 +1247,7 @@ mod proptests {
                 sig_len: 64,
                 signature: [0u8; MAX_SIG_BYTES],
             };
-            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0, None);
             core.start_download(m).unwrap();
             let mut left = size;
             while left > 0 {
@@ -1159,7 +1271,7 @@ mod proptests {
             m in manifest_strategy(),
             supplied in any::<[u8; 32]>(),
         ) {
-            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
             core.start_download(m).unwrap();
             let mut left = m.size_bytes;
             while left > 0 {
@@ -1187,7 +1299,7 @@ mod proptests {
             do_first_swap in any::<bool>(),
             digest in any::<[u8; 32]>(),
         ) {
-            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0, None);
             if do_first_swap {
                 let m = OtaManifest {
                     version: 1, size_bytes: 64, sha256: digest,
@@ -1267,7 +1379,7 @@ mod kani_proofs {
     fn ota_p01_target_never_active() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0, None);
         let m = any_small_manifest(MAX_IMAGE_BYTES);
         core.start_download(m).unwrap();
         let t = core.target_slot().unwrap();
@@ -1289,7 +1401,7 @@ mod kani_proofs {
     fn ota_p02_swap_requires_ready() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0, None);
 
         // From Idle: must fail.
         assert!(core.swap() == Err(OtaError::WrongState));
@@ -1331,7 +1443,7 @@ mod kani_proofs {
     /// chunk sizes (in or out of range).
     #[kani::proof]
     fn ota_p03_bytes_bounded() {
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         let m = any_small_manifest(64);
         let total = m.size_bytes;
         core.start_download(m).unwrap();
@@ -1365,7 +1477,16 @@ mod kani_proofs {
     fn ota_p04_no_panic_any_sequence() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+        // Nondet restored unconfirmed-swap state: no-panic (and the
+        // closing invariants) must hold for any persisted value too.
+        let unconfirmed: Option<(Slot, u32)> = if kani::any() {
+            let prev: bool = kani::any();
+            Some((if prev { Slot::A } else { Slot::B }, kani::any()))
+        } else {
+            None
+        };
+        let floor: u32 = kani::any();
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, floor, unconfirmed);
 
         for _ in 0..4 {
             let op: u8 = kani::any();
@@ -1408,6 +1529,10 @@ mod kani_proofs {
         // Sanity: structural invariants still hold.
         if let Some(t) = core.target_slot() {
             assert!(t != core.active_slot());
+            // An update can only be in flight while no swap awaits
+            // confirmation (OTA-P10): the rollback slot is never the
+            // download destination.
+            assert!(core.rollback_target().is_none());
         }
     }
 
@@ -1420,7 +1545,7 @@ mod kani_proofs {
     fn ota_p05_ready_requires_matching_digest() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0, None);
 
         // Size bounded to one chunk so the download finishes in one write.
         let m = any_small_manifest(MAX_CHUNK_BYTES);
@@ -1459,7 +1584,7 @@ mod kani_proofs {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
         let do_swap_first: bool = kani::any();
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0, None);
 
         // Fresh boot: no swap recorded → rollback must refuse, no flip.
         if !do_swap_first {
@@ -1502,7 +1627,7 @@ mod kani_proofs {
     fn ota_p07_unknown_alg_never_ready() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0, None);
 
         let mut m = any_small_manifest(MAX_CHUNK_BYTES);
         m.sig_alg = SigAlgId(kani::any());
@@ -1532,7 +1657,7 @@ mod kani_proofs {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
         let floor: u32 = kani::any();
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, floor);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, floor, None);
 
         let mut m = any_small_manifest(MAX_CHUNK_BYTES);
         m.version = kani::any();
@@ -1560,7 +1685,7 @@ mod kani_proofs {
     fn ota_p09_wrong_target_never_ready() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0, None);
 
         let mut m = any_small_manifest(MAX_CHUNK_BYTES);
         m.target = HwTarget {
@@ -1578,6 +1703,56 @@ mod kani_proofs {
         assert!(core.state() == OtaState::Idle);
         assert!(core.pending_manifest().is_none());
         assert!(core.swap() == Err(OtaError::WrongState));
+    }
+
+    /// OTA-P10 — rollback-window closure (SWREQ-OTA-003). After any
+    /// successful swap, while it is unconfirmed, *no* manifest can start
+    /// a download (so the rollback slot is never overwritten and swaps
+    /// cannot chain); resolving the window by either `confirm_swap` or
+    /// `rollback` re-admits downloads. Also: `confirm_swap` advances the
+    /// floor to exactly the promoted version when it is above the old
+    /// floor, and `rollback` leaves the floor untouched.
+    #[kani::proof]
+    fn ota_p10_no_download_during_rollback_window() {
+        let initial: bool = kani::any();
+        let init_slot = if initial { Slot::A } else { Slot::B };
+        let floor: u32 = kani::any();
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, floor, None);
+
+        // A full verified update + swap, any manifest above the floor.
+        let mut m = any_small_manifest(MAX_CHUNK_BYTES);
+        m.version = kani::any();
+        kani::assume(m.version > floor);
+        let digest = m.sha256;
+        core.start_download(m).unwrap();
+        core.write_chunk(m.size_bytes).unwrap();
+        core.finish_download().unwrap();
+        core.verify(&AlwaysAccept, &digest).unwrap();
+        core.swap().unwrap();
+
+        // Window open: any manifest, however valid, is refused.
+        let next = any_manifest_nondet_sig(MAX_CHUNK_BYTES);
+        let pre_state = core.state();
+        let pre_active = core.active_slot();
+        assert!(core.start_download(next) == Err(OtaError::UnconfirmedSwap));
+        assert!(core.state() == pre_state);
+        assert!(core.active_slot() == pre_active);
+
+        // Resolve the window either way; downloads are admitted again
+        // (up to the manifest's own validity) and the floor moves only
+        // on confirm.
+        let resolve_by_confirm: bool = kani::any();
+        if resolve_by_confirm {
+            core.confirm_swap().unwrap();
+            // m.version > floor was assumed, so it becomes the floor.
+            assert!(core.min_version() == m.version);
+        } else {
+            core.rollback().unwrap();
+            assert!(core.min_version() == floor);
+        }
+        assert!(core.rollback_target().is_none());
+        let again = any_small_manifest(MAX_CHUNK_BYTES);
+        assert!(core.start_download(again) == Ok(()));
     }
 }
 
@@ -1598,7 +1773,7 @@ mod mutation_tests {
             sig_len: 64,
             signature: [0u8; MAX_SIG_BYTES],
         };
-        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0, None);
         assert_eq!(core.pending_manifest(), None);
         core.start_download(m).unwrap();
         assert_eq!(core.pending_manifest(), Some(m));
