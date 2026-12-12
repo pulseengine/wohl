@@ -10,8 +10,17 @@ rust-version = "1.87.0"
 path = "plain/src/lib.rs"
 crate-type = ["rlib"]
 
+[features]
+# Real Ed25519 manifest-signature backend (SWREQ-OTA-002). Off by
+# default so the Kani-verified core builds crypto-free.
+ed25519 = ["dep:ed25519-dalek"]
+
+[dependencies]
+ed25519-dalek = { version = "3", default-features = false, optional = true }
+
 [dev-dependencies]
 proptest.workspace = true
+ed25519-dalek = { version = "3", default-features = false }
 
 [lints]
 workspace = true

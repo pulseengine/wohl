@@ -23,11 +23,14 @@
 //!   matches `manifest.sha256` (and the signature verifies)
 //! - **OTA-P06** — `rollback` only reverts a slot a prior `swap` recorded,
 //!   and a second `rollback` with no intervening swap fails cleanly
+//! - **OTA-P07** — an unknown signature-algorithm id never reaches `Ready`,
+//!   for any manifest, digest and verifier verdict (SWREQ-OTA-002)
 //!
-//! Signature verification is abstracted via [`SignatureVerifier`]. A real
-//! Ed25519 backend lives in a downstream crate (out of scope here); the
-//! [`AlwaysAccept`] and [`AlwaysReject`] stubs in this module are used for
-//! tests and bounded model-checking.
+//! Signature verification is abstracted via [`SignatureVerifier`]. The
+//! real Ed25519 backend is [`crate::ed25519::Ed25519Verifier`] (feature
+//! `ed25519`); the [`AlwaysAccept`] and [`AlwaysReject`] stubs in this
+//! module exist only for tests and bounded model-checking and must never
+//! be wired into a shipping path.
 //!
 //! The image-content hash (SHA-256) is computed *outside* the core — by the
 //! HAL/caller over the received bytes — and passed into [`OtaCore::verify`].
@@ -65,45 +68,113 @@ impl Slot {
     }
 }
 
+// ── Signature algorithm registry (SWREQ-OTA-002, decision pqc-ota-agile) ─
+
+/// Largest signature the manifest can carry, in bytes. Sized for
+/// post-quantum agility: it clears ML-DSA-65 (3309 B), a hybrid
+/// Ed25519 + ML-DSA-65 (64 + 3309 = 3373 B), SLH-DSA-SHA2-128s (7856 B)
+/// and its Ed25519 hybrid (7920 B). Larger SLH-DSA parameter sets would
+/// need this bound raised — a const bump, not a wire-format break, since
+/// the wire carries the declared `sig_len`.
+pub const MAX_SIG_BYTES: usize = 8192;
+
+/// Length of the manifest's canonical signed header: version (4) +
+/// size_bytes (4) + sha256 (32) + sig_alg (2) + sig_len (2), all
+/// little-endian. The signature is computed over exactly these bytes.
+pub const MANIFEST_HEADER_BYTES: usize = 44;
+
+/// Upper bound on a serialized manifest: the fixed signed header plus the
+/// largest admissible signature.
+pub const MAX_MANIFEST_BYTES: usize = MANIFEST_HEADER_BYTES + MAX_SIG_BYTES;
+
+/// Signature-algorithm identifier carried in the manifest. Kept as a raw
+/// id (not an enum) so an *unknown* id is representable — and refusable —
+/// rather than unparseable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SigAlgId(pub u16);
+
+/// v1's single accepted algorithm: Ed25519, 64-byte signature.
+pub const SIG_ALG_ED25519: SigAlgId = SigAlgId(1);
+
+/// Expected signature length for a known algorithm id; `None` means the
+/// id is unknown and the manifest must be refused (SWREQ-OTA-002). A
+/// later ML-DSA / SLH-DSA / hybrid key is a new arm here, not a format
+/// change.
+pub const fn sig_len_for(alg: SigAlgId) -> Option<usize> {
+    match alg.0 {
+        1 => Some(64), // Ed25519
+        _ => None,
+    }
+}
+
 // ── Manifest ────────────────────────────────────────────────────────────
 
-/// Update manifest streamed by the hub OTA manager. Wire format is fixed
-/// (`core::mem::size_of::<OtaManifest>() == 108` bytes) so the on-node
-/// bootloader can parse it without any serialization library.
+/// Update manifest streamed by the hub OTA manager. The wire format is a
+/// fixed [`MANIFEST_HEADER_BYTES`]-byte little-endian header followed by
+/// exactly `sig_len` signature bytes, so the on-node bootloader can parse
+/// it without any serialization library; in memory the signature lives in
+/// a fixed [`MAX_SIG_BYTES`] buffer of which the first `sig_len` bytes
+/// are meaningful.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OtaManifest {
     pub version: u32,
     pub size_bytes: u32,
     pub sha256: [u8; 32],
-    pub signature: [u8; 64], // Ed25519
+    /// Signature algorithm id; v1 accepts only [`SIG_ALG_ED25519`].
+    pub sig_alg: SigAlgId,
+    /// Number of meaningful bytes in `signature`.
+    pub sig_len: u16,
+    /// Signature bytes; only `signature[..sig_len as usize]` is used.
+    pub signature: [u8; MAX_SIG_BYTES],
 }
 
 impl OtaManifest {
     /// Cheap structural sanity check applied *before* signature
     /// verification — catches obviously-malformed manifests so we don't
-    /// waste a slot allocating space for an impossible image.
+    /// waste a slot allocating space for an impossible image. Algorithm
+    /// *knowledge* is deliberately not checked here: an unknown id is a
+    /// distinct refusal in [`OtaCore::verify`], not a malformed manifest.
     pub fn is_well_formed(&self) -> bool {
-        self.size_bytes > 0 && self.size_bytes <= MAX_IMAGE_BYTES
+        self.size_bytes > 0
+            && self.size_bytes <= MAX_IMAGE_BYTES
+            && self.sig_len as usize <= MAX_SIG_BYTES
+    }
+
+    /// The canonical bytes a manifest signature is computed over: the
+    /// fixed header, little-endian, excluding the signature itself.
+    /// Crypto-free byte packing — the core never hashes or verifies.
+    pub fn signed_bytes(&self) -> [u8; MANIFEST_HEADER_BYTES] {
+        let mut out = [0u8; MANIFEST_HEADER_BYTES];
+        out[0..4].copy_from_slice(&self.version.to_le_bytes());
+        out[4..8].copy_from_slice(&self.size_bytes.to_le_bytes());
+        out[8..40].copy_from_slice(&self.sha256);
+        out[40..42].copy_from_slice(&self.sig_alg.0.to_le_bytes());
+        out[42..44].copy_from_slice(&self.sig_len.to_le_bytes());
+        out
     }
 }
 
 // ── Signature verification (trait abstraction) ─────────────────────────
 
-/// Pluggable signature verifier. Real Ed25519 lives in a downstream crate;
-/// this trait keeps the state-machine core crypto-free and easy to verify.
+/// Pluggable signature verifier. The real Ed25519 backend is
+/// [`crate::ed25519::Ed25519Verifier`]; this trait keeps the
+/// state-machine core crypto-free and easy to verify.
 pub trait SignatureVerifier {
-    /// Returns `true` iff `signature` is a valid signature over a stable
-    /// hash of `manifest`. Implementations must be pure and panic-free.
-    fn verify(&self, manifest: &OtaManifest, signature: &[u8; 64]) -> bool;
+    /// Returns `true` iff `signature` is a valid signature over
+    /// [`OtaManifest::signed_bytes`]. The core calls this only after the
+    /// algorithm id is known and `signature.len()` equals the algorithm's
+    /// expected length. Implementations must be pure and panic-free.
+    fn verify(&self, manifest: &OtaManifest, signature: &[u8]) -> bool;
 }
 
 /// Stub verifier that always succeeds — used in happy-path tests and to
-/// prove progress-related invariants under Kani.
+/// prove progress-related invariants under Kani. Never wire this into a
+/// shipping path (SWREQ-OTA-002).
 #[derive(Clone, Copy, Debug)]
 pub struct AlwaysAccept;
 
 impl SignatureVerifier for AlwaysAccept {
-    fn verify(&self, _manifest: &OtaManifest, _signature: &[u8; 64]) -> bool {
+    fn verify(&self, _manifest: &OtaManifest, _signature: &[u8]) -> bool {
         true
     }
 }
@@ -114,7 +185,7 @@ impl SignatureVerifier for AlwaysAccept {
 pub struct AlwaysReject;
 
 impl SignatureVerifier for AlwaysReject {
-    fn verify(&self, _manifest: &OtaManifest, _signature: &[u8; 64]) -> bool {
+    fn verify(&self, _manifest: &OtaManifest, _signature: &[u8]) -> bool {
         false
     }
 }
@@ -160,7 +231,11 @@ pub enum OtaError {
     ChunkOverflow,
     /// Chunk size exceeds `MAX_CHUNK_BYTES`.
     ChunkTooLarge,
-    /// Signature verification failed.
+    /// Manifest names a signature-algorithm id this firmware does not
+    /// know. Refused without consulting the verifier (SWREQ-OTA-002).
+    UnknownSigAlg,
+    /// Signature verification failed, or the declared `sig_len` does not
+    /// match the algorithm's expected length.
     BadSignature,
     /// The computed image digest does not match `manifest.sha256`.
     BadImageDigest,
@@ -290,10 +365,14 @@ impl OtaCore {
 
     /// Verify the pending update and, on success, transition to `Ready`.
     ///
-    /// Reaching `Ready` requires **both**:
+    /// Reaching `Ready` requires **all of**:
     ///
-    /// 1. `verifier` accepts the manifest signature, **and**
-    /// 2. `image_digest` — the SHA-256 the caller/HAL computed over the
+    /// 1. the manifest's `sig_alg` is a known algorithm id and `sig_len`
+    ///    equals that algorithm's expected signature length — an unknown
+    ///    id is refused with [`OtaError::UnknownSigAlg`] *before* the
+    ///    verifier is consulted (OTA-P07, SWREQ-OTA-002),
+    /// 2. `verifier` accepts the manifest signature, **and**
+    /// 3. `image_digest` — the SHA-256 the caller/HAL computed over the
     ///    bytes actually streamed into the standby slot — equals
     ///    `manifest.sha256` byte-for-byte.
     ///
@@ -320,13 +399,31 @@ impl OtaCore {
                         return Err(OtaError::WrongState);
                     }
                 };
-                // (a) Manifest signature must verify.
-                if !verifier.verify(&m, &m.signature) {
+                // (a) The algorithm id must be one this firmware knows,
+                // and the declared length must match it. Refused before
+                // the verifier is consulted (OTA-P07).
+                let expected_len = match sig_len_for(m.sig_alg) {
+                    Some(len) => len,
+                    None => {
+                        self.state = OtaState::Idle;
+                        self.pending = None;
+                        return Err(OtaError::UnknownSigAlg);
+                    }
+                };
+                if m.sig_len as usize != expected_len {
                     self.state = OtaState::Idle;
                     self.pending = None;
                     return Err(OtaError::BadSignature);
                 }
-                // (b) The downloaded image must match the manifest hash.
+                // (b) Manifest signature must verify. `expected_len` is a
+                // registry constant <= MAX_SIG_BYTES, so the slice cannot
+                // panic.
+                if !verifier.verify(&m, &m.signature[..expected_len]) {
+                    self.state = OtaState::Idle;
+                    self.pending = None;
+                    return Err(OtaError::BadSignature);
+                }
+                // (c) The downloaded image must match the manifest hash.
                 // Crypto-free: a plain fixed-size byte comparison.
                 if *image_digest != m.sha256 {
                     self.state = OtaState::Idle;
@@ -445,8 +542,112 @@ mod tests {
             version: 1,
             size_bytes: size,
             sha256: GOOD_DIGEST,
-            signature: [0u8; 64],
+            sig_alg: SIG_ALG_ED25519,
+            sig_len: 64,
+            signature: [0u8; MAX_SIG_BYTES],
         }
+    }
+
+    /// Verifier that counts how often it is consulted — proves the core
+    /// refuses an unknown algorithm id *before* any crypto runs.
+    struct CountingAccept(core::cell::Cell<u32>);
+
+    impl SignatureVerifier for CountingAccept {
+        fn verify(&self, _m: &OtaManifest, _sig: &[u8]) -> bool {
+            self.0.set(self.0.get() + 1);
+            true
+        }
+    }
+
+    /// Drive a core to `Verifying` with the given manifest.
+    fn to_verifying(m: OtaManifest) -> OtaCore {
+        let mut core = OtaCore::new(Slot::A);
+        core.start_download(m).unwrap();
+        let mut left = m.size_bytes;
+        while left > 0 {
+            let n = left.min(MAX_CHUNK_BYTES);
+            core.write_chunk(n).unwrap();
+            left -= n;
+        }
+        core.finish_download().unwrap();
+        core
+    }
+
+    // rivet: verifies SWREQ-OTA-002
+    #[test]
+    fn unknown_sig_alg_refused_before_verifier() {
+        for raw in [0u16, 2, 7, u16::MAX] {
+            let mut m = manifest(64);
+            m.sig_alg = SigAlgId(raw);
+            let mut core = to_verifying(m);
+            let v = CountingAccept(core::cell::Cell::new(0));
+            // Even with a matching digest and an accepting verifier, an
+            // unknown id must be refused — and without consulting the
+            // verifier at all.
+            assert_eq!(core.verify(&v, &GOOD_DIGEST), Err(OtaError::UnknownSigAlg));
+            assert_eq!(v.0.get(), 0, "verifier consulted for unknown alg");
+            assert_eq!(core.state(), OtaState::Idle);
+            assert!(core.pending_manifest().is_none());
+            assert_eq!(core.swap(), Err(OtaError::WrongState));
+        }
+    }
+
+    // rivet: verifies SWREQ-OTA-002
+    #[test]
+    fn hybrid_and_slhdsa_signature_sizes_fit() {
+        // ML-DSA-65 alone, hybrid Ed25519 + ML-DSA-65, and
+        // SLH-DSA-SHA2-128s (plus its hybrid) must fit the buffer.
+        const ML_DSA_65: usize = 3309;
+        const HYBRID_ED25519_ML_DSA_65: usize = 64 + ML_DSA_65;
+        const SLH_DSA_SHA2_128S: usize = 7856;
+        // Compile-time: shrinking MAX_SIG_BYTES below any of these is a
+        // build error, not a runtime surprise.
+        const {
+            assert!(ML_DSA_65 <= MAX_SIG_BYTES);
+            assert!(HYBRID_ED25519_ML_DSA_65 <= MAX_SIG_BYTES);
+            assert!(SLH_DSA_SHA2_128S <= MAX_SIG_BYTES);
+            assert!(64 + SLH_DSA_SHA2_128S <= MAX_SIG_BYTES);
+            assert!(MAX_MANIFEST_BYTES == MANIFEST_HEADER_BYTES + MAX_SIG_BYTES);
+        }
+
+        // A manifest *declaring* a hybrid-size signature is structurally
+        // well-formed (the id itself stays refused until registered).
+        let mut m = manifest(64);
+        m.sig_len = HYBRID_ED25519_ML_DSA_65 as u16;
+        assert!(m.is_well_formed());
+
+        // A declared length over the bound is malformed and never starts.
+        let mut over = manifest(64);
+        over.sig_len = (MAX_SIG_BYTES + 1) as u16;
+        assert!(!over.is_well_formed());
+        let mut core = OtaCore::new(Slot::A);
+        assert_eq!(core.start_download(over), Err(OtaError::BadManifest));
+    }
+
+    // rivet: verifies SWREQ-OTA-002
+    #[test]
+    fn wrong_sig_len_for_known_alg_refused() {
+        for bad_len in [0u16, 63, 65, 3373] {
+            let mut m = manifest(64);
+            m.sig_len = bad_len; // alg stays Ed25519 (expects 64)
+            let mut core = to_verifying(m);
+            let v = CountingAccept(core::cell::Cell::new(0));
+            assert_eq!(core.verify(&v, &GOOD_DIGEST), Err(OtaError::BadSignature));
+            assert_eq!(v.0.get(), 0, "verifier consulted for bad length");
+            assert_eq!(core.state(), OtaState::Idle);
+        }
+    }
+
+    #[test]
+    fn signed_bytes_is_canonical_le_header() {
+        let m = manifest(0x0102_0304);
+        let b = m.signed_bytes();
+        assert_eq!(b.len(), MANIFEST_HEADER_BYTES);
+        assert_eq!(&b[0..4], &1u32.to_le_bytes()); // version
+        assert_eq!(&b[4..8], &0x0102_0304u32.to_le_bytes()); // size
+        assert_eq!(&b[8..40], &GOOD_DIGEST);
+        assert_eq!(&b[40..42], &1u16.to_le_bytes()); // alg id
+        assert_eq!(&b[42..44], &64u16.to_le_bytes()); // sig_len
     }
 
     #[test]
@@ -651,7 +852,9 @@ mod proptests {
                 version,
                 size_bytes: size,
                 sha256,
-                signature: [0u8; 64],
+                sig_alg: SIG_ALG_ED25519,
+                sig_len: 64,
+                signature: [0u8; MAX_SIG_BYTES],
             },
         )
     }
@@ -719,7 +922,9 @@ mod proptests {
                 version: 1,
                 size_bytes: size,
                 sha256: digest,
-                signature: [0u8; 64],
+                sig_alg: SIG_ALG_ED25519,
+                sig_len: 64,
+                signature: [0u8; MAX_SIG_BYTES],
             };
             let mut core = OtaCore::new(initial);
             core.start_download(m).unwrap();
@@ -776,7 +981,9 @@ mod proptests {
             let mut core = OtaCore::new(initial);
             if do_first_swap {
                 let m = OtaManifest {
-                    version: 1, size_bytes: 64, sha256: digest, signature: [0u8; 64],
+                    version: 1, size_bytes: 64, sha256: digest,
+                    sig_alg: SIG_ALG_ED25519, sig_len: 64,
+                    signature: [0u8; MAX_SIG_BYTES],
                 };
                 core.start_download(m).unwrap();
                 core.write_chunk(64).unwrap();
@@ -805,7 +1012,9 @@ mod kani_proofs {
 
     /// Build a manifest with a bounded size — keeps Kani's search small.
     /// `sha256` is fully nondeterministic so digest-binding proofs cover
-    /// every possible manifest hash.
+    /// every possible manifest hash. Signature fields are the valid v1
+    /// Ed25519 shape; proofs that need them nondeterministic use
+    /// [`any_manifest_nondet_sig`].
     fn any_small_manifest(max_size: u32) -> OtaManifest {
         let size: u32 = kani::any();
         kani::assume(size > 0 && size <= max_size);
@@ -813,8 +1022,21 @@ mod kani_proofs {
             version: kani::any(),
             size_bytes: size,
             sha256: kani::any(),
-            signature: [0u8; 64],
+            sig_alg: SIG_ALG_ED25519,
+            sig_len: 64,
+            signature: [0u8; MAX_SIG_BYTES],
         }
+    }
+
+    /// Like [`any_small_manifest`] but with nondeterministic `sig_alg`
+    /// and `sig_len`, so no-panic and refusal proofs cover unknown ids
+    /// and arbitrary declared lengths (the signature *bytes* stay
+    /// concrete — the core never reads them beyond slicing).
+    fn any_manifest_nondet_sig(max_size: u32) -> OtaManifest {
+        let mut m = any_small_manifest(max_size);
+        m.sig_alg = SigAlgId(kani::any());
+        m.sig_len = kani::any();
+        m
     }
 
     /// OTA-P01 — the slot targeted by any in-flight transfer is **never**
@@ -855,7 +1077,9 @@ mod kani_proofs {
             version: 1,
             size_bytes: 8,
             sha256: kani::any(),
-            signature: [0u8; 64],
+            sig_alg: SIG_ALG_ED25519,
+            sig_len: 64,
+            signature: [0u8; MAX_SIG_BYTES],
         };
         core.start_download(m).unwrap();
         assert!(core.swap() == Err(OtaError::WrongState));
@@ -925,7 +1149,9 @@ mod kani_proofs {
             kani::assume(op < 8);
             match op {
                 0 => {
-                    let m = any_small_manifest(16);
+                    // Nondet sig_alg/sig_len: no-panic must hold for
+                    // unknown ids and arbitrary declared lengths too.
+                    let m = any_manifest_nondet_sig(16);
                     let _ = core.start_download(m);
                 }
                 1 => {
@@ -1043,6 +1269,35 @@ mod kani_proofs {
         assert!(core.rollback() == Err(OtaError::NothingToRollback));
         assert!(core.active_slot() == init_slot);
     }
+
+    /// OTA-P07 — crypto agility refusal (SWREQ-OTA-002). For *any*
+    /// manifest whose `sig_alg` is not a registered id, `verify` returns
+    /// `UnknownSigAlg` and the machine never reaches `Ready` — even with
+    /// an always-accepting verifier and a perfectly matching image
+    /// digest. The single `write_chunk` keeps the proof loop-free.
+    #[kani::proof]
+    fn ota_p07_unknown_alg_never_ready() {
+        let initial: bool = kani::any();
+        let init_slot = if initial { Slot::A } else { Slot::B };
+        let mut core = OtaCore::new(init_slot);
+
+        let mut m = any_small_manifest(MAX_CHUNK_BYTES);
+        m.sig_alg = SigAlgId(kani::any());
+        m.sig_len = kani::any();
+        kani::assume(sig_len_for(m.sig_alg).is_none()); // unknown id
+        kani::assume((m.sig_len as usize) <= MAX_SIG_BYTES); // well-formed
+
+        let digest = m.sha256; // matching digest — still refused
+        core.start_download(m).unwrap();
+        core.write_chunk(m.size_bytes).unwrap();
+        core.finish_download().unwrap();
+
+        let res = core.verify(&AlwaysAccept, &digest);
+        assert!(res == Err(OtaError::UnknownSigAlg));
+        assert!(core.state() == OtaState::Idle);
+        assert!(core.pending_manifest().is_none());
+        assert!(core.swap() == Err(OtaError::WrongState));
+    }
 }
 
 /// Unit tests pinning behaviors a cargo-mutants pass reported untested.
@@ -1057,7 +1312,9 @@ mod mutation_tests {
             version: 7,
             size_bytes: 64,
             sha256: [0x5Au8; 32],
-            signature: [0u8; 64],
+            sig_alg: SIG_ALG_ED25519,
+            sig_len: 64,
+            signature: [0u8; MAX_SIG_BYTES],
         };
         let mut core = OtaCore::new(Slot::A);
         assert_eq!(core.pending_manifest(), None);
