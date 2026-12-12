@@ -25,6 +25,12 @@
 //!   and a second `rollback` with no intervening swap fails cleanly
 //! - **OTA-P07** — an unknown signature-algorithm id never reaches `Ready`,
 //!   for any manifest, digest and verifier verdict (SWREQ-OTA-002)
+//! - **OTA-P08** — a manifest whose `version` is at or below the device's
+//!   version floor never reaches `Ready`, even correctly signed — a
+//!   replayed old signed manifest cannot downgrade firmware
+//!   (SWREQ-OTA-003)
+//! - **OTA-P09** — a manifest for a different hardware target never
+//!   reaches `Ready`, even correctly signed (SWREQ-OTA-003)
 //!
 //! Signature verification is abstracted via [`SignatureVerifier`]. The
 //! real Ed25519 backend is [`crate::ed25519::Ed25519Verifier`] (feature
@@ -78,10 +84,17 @@ impl Slot {
 /// the wire carries the declared `sig_len`.
 pub const MAX_SIG_BYTES: usize = 8192;
 
-/// Length of the manifest's canonical signed header: version (4) +
-/// size_bytes (4) + sha256 (32) + sig_alg (2) + sig_len (2), all
-/// little-endian. The signature is computed over exactly these bytes.
-pub const MANIFEST_HEADER_BYTES: usize = 44;
+/// Domain-separation prefix of the signed header: 8 ASCII bytes naming
+/// the protocol plus one format-version byte. A signature over a wohl
+/// OTA manifest can never be confused with a signature the same key made
+/// over any other message type (SWREQ-OTA-003).
+pub const MANIFEST_MAGIC: [u8; 9] = *b"WOHL-OTA\x01";
+
+/// Length of the manifest's canonical signed header: magic (9) +
+/// version (4) + size_bytes (4) + sha256 (32) + hw class (2) +
+/// hw rev (2) + sig_alg (2) + sig_len (2), integers little-endian. The
+/// signature is computed over exactly these bytes.
+pub const MANIFEST_HEADER_BYTES: usize = 57;
 
 /// Upper bound on a serialized manifest: the fixed signed header plus the
 /// largest admissible signature.
@@ -107,6 +120,23 @@ pub const fn sig_len_for(alg: SigAlgId) -> Option<usize> {
     }
 }
 
+// ── Hardware target binding (SWREQ-OTA-003) ─────────────────────────────
+
+/// Identifies which hardware a firmware image is for: node class (e.g.
+/// door-contact vs hub) and hardware revision. The device's own target is
+/// compiled into the bootloader; a signed manifest for any other target
+/// is refused, so an image signed for one node class can never be
+/// replayed onto another.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HwTarget {
+    pub class: u16,
+    pub rev: u16,
+}
+
+/// Fixed hardware target used by tests and Kani harnesses.
+#[cfg(any(test, kani))]
+pub const TEST_TARGET: HwTarget = HwTarget { class: 1, rev: 1 };
+
 // ── Manifest ────────────────────────────────────────────────────────────
 
 /// Update manifest streamed by the hub OTA manager. The wire format is a
@@ -117,9 +147,13 @@ pub const fn sig_len_for(alg: SigAlgId) -> Option<usize> {
 /// are meaningful.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OtaManifest {
+    /// Firmware version; must be strictly greater than the device's
+    /// version floor (anti-rollback, SWREQ-OTA-003).
     pub version: u32,
     pub size_bytes: u32,
     pub sha256: [u8; 32],
+    /// Hardware target this image is built and signed for.
+    pub target: HwTarget,
     /// Signature algorithm id; v1 accepts only [`SIG_ALG_ED25519`].
     pub sig_alg: SigAlgId,
     /// Number of meaningful bytes in `signature`.
@@ -141,15 +175,19 @@ impl OtaManifest {
     }
 
     /// The canonical bytes a manifest signature is computed over: the
-    /// fixed header, little-endian, excluding the signature itself.
-    /// Crypto-free byte packing — the core never hashes or verifies.
+    /// domain-separation magic, then the fixed header little-endian,
+    /// excluding the signature itself. Crypto-free byte packing — the
+    /// core never hashes or verifies.
     pub fn signed_bytes(&self) -> [u8; MANIFEST_HEADER_BYTES] {
         let mut out = [0u8; MANIFEST_HEADER_BYTES];
-        out[0..4].copy_from_slice(&self.version.to_le_bytes());
-        out[4..8].copy_from_slice(&self.size_bytes.to_le_bytes());
-        out[8..40].copy_from_slice(&self.sha256);
-        out[40..42].copy_from_slice(&self.sig_alg.0.to_le_bytes());
-        out[42..44].copy_from_slice(&self.sig_len.to_le_bytes());
+        out[0..9].copy_from_slice(&MANIFEST_MAGIC);
+        out[9..13].copy_from_slice(&self.version.to_le_bytes());
+        out[13..17].copy_from_slice(&self.size_bytes.to_le_bytes());
+        out[17..49].copy_from_slice(&self.sha256);
+        out[49..51].copy_from_slice(&self.target.class.to_le_bytes());
+        out[51..53].copy_from_slice(&self.target.rev.to_le_bytes());
+        out[53..55].copy_from_slice(&self.sig_alg.0.to_le_bytes());
+        out[55..57].copy_from_slice(&self.sig_len.to_le_bytes());
         out
     }
 }
@@ -237,6 +275,13 @@ pub enum OtaError {
     /// Signature verification failed, or the declared `sig_len` does not
     /// match the algorithm's expected length.
     BadSignature,
+    /// Manifest is signed for a different hardware target
+    /// (SWREQ-OTA-003).
+    WrongTarget,
+    /// Manifest's `version` is at or below the device's version floor —
+    /// a correctly signed old manifest must not downgrade firmware
+    /// (SWREQ-OTA-003).
+    StaleVersion,
     /// The computed image digest does not match `manifest.sha256`.
     BadImageDigest,
     /// `finish_download` called before all bytes were received.
@@ -245,7 +290,8 @@ pub enum OtaError {
     NothingToRollback,
 }
 
-/// The OTA core. Holds the current active slot and the in-flight state.
+/// The OTA core. Holds the current active slot, the in-flight state, the
+/// device's hardware target and its anti-rollback version floor.
 #[derive(Clone, Copy, Debug)]
 pub struct OtaCore {
     active: Slot,
@@ -256,16 +302,34 @@ pub struct OtaCore {
     /// that swap has not yet been confirmed. `Some` means a rollback is
     /// available; `None` means there is nothing to roll back to.
     last_swap: Option<Slot>,
+    /// The hardware this device is; manifests for any other target are
+    /// refused (SWREQ-OTA-003).
+    target: HwTarget,
+    /// Anti-rollback floor: a manifest must carry `version` strictly
+    /// greater than this. Advanced only by `confirm_swap`, so an
+    /// unconfirmed update can still be rolled back (SWREQ-OTA-003). The
+    /// caller persists it in monotonic, tamper-resistant storage and
+    /// feeds it back into [`OtaCore::new`] on boot.
+    min_version: u32,
+    /// Version of the image the most recent unconfirmed `swap` promoted;
+    /// becomes the new floor on `confirm_swap`.
+    swapped_version: Option<u32>,
 }
 
 impl OtaCore {
-    /// Construct an OTA core with `active` as the currently-running bank.
-    pub const fn new(active: Slot) -> Self {
+    /// Construct an OTA core with `active` as the currently-running bank,
+    /// `target` as this device's compiled-in hardware identity, and
+    /// `min_version` as the anti-rollback floor read from monotonic
+    /// storage (SWREQ-OTA-003).
+    pub const fn new(active: Slot, target: HwTarget, min_version: u32) -> Self {
         Self {
             active,
             state: OtaState::Idle,
             pending: None,
             last_swap: None,
+            target,
+            min_version,
+            swapped_version: None,
         }
     }
 
@@ -292,6 +356,12 @@ impl OtaCore {
     /// otherwise (fresh boot, or once the swap has been confirmed).
     pub fn rollback_target(&self) -> Option<Slot> {
         self.last_swap
+    }
+
+    /// The current anti-rollback floor. The caller persists this to
+    /// monotonic storage after [`confirm_swap`](Self::confirm_swap).
+    pub fn min_version(&self) -> u32 {
+        self.min_version
     }
 
     /// Begin a download for the given manifest into the standby slot.
@@ -371,8 +441,15 @@ impl OtaCore {
     ///    equals that algorithm's expected signature length — an unknown
     ///    id is refused with [`OtaError::UnknownSigAlg`] *before* the
     ///    verifier is consulted (OTA-P07, SWREQ-OTA-002),
-    /// 2. `verifier` accepts the manifest signature, **and**
-    /// 3. `image_digest` — the SHA-256 the caller/HAL computed over the
+    /// 2. the manifest's `target` equals this device's compiled-in
+    ///    hardware target — a mismatch is [`OtaError::WrongTarget`]
+    ///    (OTA-P09, SWREQ-OTA-003),
+    /// 3. `verifier` accepts the manifest signature,
+    /// 4. the manifest's `version` is strictly greater than the device's
+    ///    anti-rollback floor — checked *after* the signature so the
+    ///    refusal is of a proven-authentic-but-stale manifest
+    ///    ([`OtaError::StaleVersion`], OTA-P08, SWREQ-OTA-003), **and**
+    /// 5. `image_digest` — the SHA-256 the caller/HAL computed over the
     ///    bytes actually streamed into the standby slot — equals
     ///    `manifest.sha256` byte-for-byte.
     ///
@@ -415,7 +492,15 @@ impl OtaCore {
                     self.pending = None;
                     return Err(OtaError::BadSignature);
                 }
-                // (b) Manifest signature must verify. `expected_len` is a
+                // (b) The image must be signed for *this* hardware
+                // (OTA-P09). The target is part of the signed header, so
+                // a forged target cannot verify either.
+                if m.target != self.target {
+                    self.state = OtaState::Idle;
+                    self.pending = None;
+                    return Err(OtaError::WrongTarget);
+                }
+                // (c) Manifest signature must verify. `expected_len` is a
                 // registry constant <= MAX_SIG_BYTES, so the slice cannot
                 // panic.
                 if !verifier.verify(&m, &m.signature[..expected_len]) {
@@ -423,7 +508,14 @@ impl OtaCore {
                     self.pending = None;
                     return Err(OtaError::BadSignature);
                 }
-                // (c) The downloaded image must match the manifest hash.
+                // (d) Anti-rollback (OTA-P08): a correctly signed old
+                // manifest must not downgrade the firmware.
+                if m.version <= self.min_version {
+                    self.state = OtaState::Idle;
+                    self.pending = None;
+                    return Err(OtaError::StaleVersion);
+                }
+                // (e) The downloaded image must match the manifest hash.
                 // Crypto-free: a plain fixed-size byte comparison.
                 if *image_digest != m.sha256 {
                     self.state = OtaState::Idle;
@@ -455,8 +547,11 @@ impl OtaCore {
                 // model it as instantaneous from the state-machine view.
                 //
                 // Record the slot we are leaving so a subsequent
-                // `rollback` has a concrete, verified slot to revert to.
+                // `rollback` has a concrete, verified slot to revert to,
+                // and the promoted image's version so `confirm_swap` can
+                // advance the anti-rollback floor (SWREQ-OTA-003).
                 self.last_swap = Some(self.active);
+                self.swapped_version = self.pending.map(|m| m.version);
                 self.active = slot;
                 self.state = OtaState::Idle;
                 self.pending = None;
@@ -468,7 +563,11 @@ impl OtaCore {
 
     /// Confirm (commit) the most recent swap, making the new firmware
     /// permanent. Clears `last_swap` so a later `rollback` cannot revert
-    /// to a slot whose image may since have been overwritten.
+    /// to a slot whose image may since have been overwritten, and
+    /// advances the anti-rollback floor to the confirmed image's version
+    /// — only here, so an unconfirmed update can still be rolled back
+    /// (SWREQ-OTA-003). The caller persists the new floor to monotonic
+    /// storage.
     ///
     /// Idempotent: confirming with nothing pending is a harmless no-op.
     /// Only legal from `Idle` — refusing during a download/verify keeps
@@ -477,6 +576,14 @@ impl OtaCore {
         match self.state {
             OtaState::Idle => {
                 self.last_swap = None;
+                if let Some(v) = self.swapped_version {
+                    // The floor never moves backwards, even if a caller
+                    // somehow confirmed an older image.
+                    if v > self.min_version {
+                        self.min_version = v;
+                    }
+                    self.swapped_version = None;
+                }
                 Ok(())
             }
             _ => Err(OtaError::WrongState),
@@ -501,6 +608,10 @@ impl OtaCore {
                 Some(prev) => {
                     self.active = prev;
                     self.last_swap = None;
+                    // The unconfirmed image's version never becomes the
+                    // floor: the floor stays where the last *confirmed*
+                    // image put it (SWREQ-OTA-003).
+                    self.swapped_version = None;
                     Ok(())
                 }
                 None => Err(OtaError::NothingToRollback),
@@ -542,6 +653,7 @@ mod tests {
             version: 1,
             size_bytes: size,
             sha256: GOOD_DIGEST,
+            target: TEST_TARGET,
             sig_alg: SIG_ALG_ED25519,
             sig_len: 64,
             signature: [0u8; MAX_SIG_BYTES],
@@ -561,7 +673,7 @@ mod tests {
 
     /// Drive a core to `Verifying` with the given manifest.
     fn to_verifying(m: OtaManifest) -> OtaCore {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(m).unwrap();
         let mut left = m.size_bytes;
         while left > 0 {
@@ -620,7 +732,7 @@ mod tests {
         let mut over = manifest(64);
         over.sig_len = (MAX_SIG_BYTES + 1) as u16;
         assert!(!over.is_well_formed());
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         assert_eq!(core.start_download(over), Err(OtaError::BadManifest));
     }
 
@@ -643,16 +755,109 @@ mod tests {
         let m = manifest(0x0102_0304);
         let b = m.signed_bytes();
         assert_eq!(b.len(), MANIFEST_HEADER_BYTES);
-        assert_eq!(&b[0..4], &1u32.to_le_bytes()); // version
-        assert_eq!(&b[4..8], &0x0102_0304u32.to_le_bytes()); // size
-        assert_eq!(&b[8..40], &GOOD_DIGEST);
-        assert_eq!(&b[40..42], &1u16.to_le_bytes()); // alg id
-        assert_eq!(&b[42..44], &64u16.to_le_bytes()); // sig_len
+        assert_eq!(&b[0..9], b"WOHL-OTA\x01"); // domain separation
+        assert_eq!(&b[9..13], &1u32.to_le_bytes()); // version
+        assert_eq!(&b[13..17], &0x0102_0304u32.to_le_bytes()); // size
+        assert_eq!(&b[17..49], &GOOD_DIGEST);
+        assert_eq!(&b[49..51], &1u16.to_le_bytes()); // hw class
+        assert_eq!(&b[51..53], &1u16.to_le_bytes()); // hw rev
+        assert_eq!(&b[53..55], &1u16.to_le_bytes()); // alg id
+        assert_eq!(&b[55..57], &64u16.to_le_bytes()); // sig_len
+    }
+
+    // rivet: verifies SWREQ-OTA-003
+    #[test]
+    fn wrong_target_refused_before_verifier() {
+        for (class, rev) in [(2u16, 1u16), (1, 2), (0, 0), (u16::MAX, u16::MAX)] {
+            let mut m = manifest(64);
+            m.target = HwTarget { class, rev };
+            let mut core = to_verifying(m);
+            let v = CountingAccept(core::cell::Cell::new(0));
+            assert_eq!(core.verify(&v, &GOOD_DIGEST), Err(OtaError::WrongTarget));
+            assert_eq!(v.0.get(), 0, "verifier consulted for wrong target");
+            assert_eq!(core.state(), OtaState::Idle);
+            assert_eq!(core.swap(), Err(OtaError::WrongState));
+        }
+    }
+
+    // rivet: verifies SWREQ-OTA-003
+    #[test]
+    fn stale_version_refused_even_signed() {
+        // Floor 5: versions 0..=5 are refused after the signature check,
+        // 6 passes.
+        for stale in [0u32, 1, 4, 5] {
+            let mut m = manifest(64);
+            m.version = stale;
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 5);
+            core.start_download(m).unwrap();
+            core.write_chunk(64).unwrap();
+            core.finish_download().unwrap();
+            assert_eq!(
+                core.verify(&AlwaysAccept, &GOOD_DIGEST),
+                Err(OtaError::StaleVersion)
+            );
+            assert_eq!(core.state(), OtaState::Idle);
+            assert_eq!(core.min_version(), 5);
+        }
+        let mut m = manifest(64);
+        m.version = 6;
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 5);
+        core.start_download(m).unwrap();
+        core.write_chunk(64).unwrap();
+        core.finish_download().unwrap();
+        core.verify(&AlwaysAccept, &GOOD_DIGEST).unwrap();
+    }
+
+    // rivet: verifies SWREQ-OTA-003
+    #[test]
+    fn floor_advances_only_on_confirm() {
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
+        let mut m = manifest(64);
+        m.version = 7;
+        core.start_download(m).unwrap();
+        core.write_chunk(64).unwrap();
+        core.finish_download().unwrap();
+        core.verify(&AlwaysAccept, &GOOD_DIGEST).unwrap();
+        core.swap().unwrap();
+        // Swapped but unconfirmed: the floor has not moved, so a
+        // legitimate rollback is still possible.
+        assert_eq!(core.min_version(), 0);
+        core.confirm_swap().unwrap();
+        assert_eq!(core.min_version(), 7);
+        // The confirmed version itself is now refused (replay).
+        let mut replay = manifest(64);
+        replay.version = 7;
+        core.start_download(replay).unwrap();
+        core.write_chunk(64).unwrap();
+        core.finish_download().unwrap();
+        assert_eq!(
+            core.verify(&AlwaysAccept, &GOOD_DIGEST),
+            Err(OtaError::StaleVersion)
+        );
+    }
+
+    // rivet: verifies SWREQ-OTA-003
+    #[test]
+    fn rollback_keeps_floor() {
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 3);
+        let mut m = manifest(64);
+        m.version = 9;
+        core.start_download(m).unwrap();
+        core.write_chunk(64).unwrap();
+        core.finish_download().unwrap();
+        core.verify(&AlwaysAccept, &GOOD_DIGEST).unwrap();
+        core.swap().unwrap();
+        core.rollback().unwrap();
+        // The rolled-back image's version never became the floor...
+        assert_eq!(core.min_version(), 3);
+        // ...and a later confirm does not smuggle it in either.
+        core.confirm_swap().unwrap();
+        assert_eq!(core.min_version(), 3);
     }
 
     #[test]
     fn happy_path_swaps_active() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         assert_eq!(core.active_slot(), Slot::A);
         core.start_download(manifest(2048)).unwrap();
         assert_eq!(core.target_slot(), Some(Slot::B));
@@ -667,19 +872,19 @@ mod tests {
 
     #[test]
     fn target_slot_is_never_active() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(manifest(64)).unwrap();
         assert_ne!(core.target_slot().unwrap(), core.active_slot());
         core.abort();
 
-        let mut core = OtaCore::new(Slot::B);
+        let mut core = OtaCore::new(Slot::B, TEST_TARGET, 0);
         core.start_download(manifest(64)).unwrap();
         assert_ne!(core.target_slot().unwrap(), core.active_slot());
     }
 
     #[test]
     fn write_chunk_rejects_overflow() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(manifest(1024)).unwrap();
         core.write_chunk(1024).unwrap();
         assert_eq!(core.write_chunk(1), Err(OtaError::ChunkOverflow));
@@ -687,7 +892,7 @@ mod tests {
 
     #[test]
     fn write_chunk_rejects_too_large() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(manifest(2 * MAX_CHUNK_BYTES)).unwrap();
         assert_eq!(
             core.write_chunk(MAX_CHUNK_BYTES + 1),
@@ -697,7 +902,7 @@ mod tests {
 
     #[test]
     fn finish_requires_full_image() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(manifest(1024)).unwrap();
         core.write_chunk(512).unwrap();
         assert_eq!(core.finish_download(), Err(OtaError::Incomplete));
@@ -705,7 +910,7 @@ mod tests {
 
     #[test]
     fn bad_manifest_rejected() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         assert_eq!(core.start_download(manifest(0)), Err(OtaError::BadManifest));
         assert_eq!(
             core.start_download(manifest(MAX_IMAGE_BYTES + 1)),
@@ -715,7 +920,7 @@ mod tests {
 
     #[test]
     fn bad_signature_resets_to_idle() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(manifest(64)).unwrap();
         core.write_chunk(64).unwrap();
         core.finish_download().unwrap();
@@ -732,7 +937,7 @@ mod tests {
     fn wrong_digest_never_reaches_ready() {
         // Correctly-signed manifest paired with a payload whose hash does
         // not match `manifest.sha256` must NOT promote to Ready.
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(manifest(64)).unwrap();
         core.write_chunk(64).unwrap();
         core.finish_download().unwrap();
@@ -750,7 +955,7 @@ mod tests {
 
     #[test]
     fn swap_only_from_ready() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         assert_eq!(core.swap(), Err(OtaError::WrongState));
         core.start_download(manifest(64)).unwrap();
         assert_eq!(core.swap(), Err(OtaError::WrongState));
@@ -765,7 +970,7 @@ mod tests {
 
     #[test]
     fn rollback_rejected_during_update() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.start_download(manifest(64)).unwrap();
         assert_eq!(core.rollback(), Err(OtaError::WrongState));
         core.abort();
@@ -774,7 +979,7 @@ mod tests {
     #[test]
     fn rollback_fails_on_fresh_boot() {
         // No swap has happened — rollback must NOT flip the active slot.
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         assert_eq!(core.rollback_target(), None);
         assert_eq!(core.rollback(), Err(OtaError::NothingToRollback));
         assert_eq!(core.active_slot(), Slot::A); // unchanged
@@ -791,7 +996,7 @@ mod tests {
 
     #[test]
     fn rollback_reverts_recorded_swap_then_fails() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         do_swap(&mut core);
         assert_eq!(core.active_slot(), Slot::B);
         assert_eq!(core.rollback_target(), Some(Slot::A));
@@ -808,7 +1013,7 @@ mod tests {
 
     #[test]
     fn confirm_swap_closes_rollback_window() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         do_swap(&mut core);
         assert_eq!(core.rollback_target(), Some(Slot::A));
         core.confirm_swap().unwrap();
@@ -822,7 +1027,7 @@ mod tests {
 
     #[test]
     fn abort_is_always_safe() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         core.abort(); // from Idle
         core.start_download(manifest(64)).unwrap();
         core.abort();
@@ -847,16 +1052,19 @@ mod proptests {
     use proptest::prelude::*;
 
     fn manifest_strategy() -> impl Strategy<Value = OtaManifest> {
-        (1u32..=MAX_IMAGE_BYTES, any::<u32>(), any::<[u8; 32]>()).prop_map(
-            |(size, version, sha256)| OtaManifest {
+        // version starts at 1: the test cores run with a floor of 0, and
+        // version 0 is (correctly) refused as StaleVersion.
+        (1u32..=MAX_IMAGE_BYTES, 1u32.., any::<[u8; 32]>()).prop_map(|(size, version, sha256)| {
+            OtaManifest {
                 version,
                 size_bytes: size,
                 sha256,
+                target: TEST_TARGET,
                 sig_alg: SIG_ALG_ED25519,
                 sig_len: 64,
                 signature: [0u8; MAX_SIG_BYTES],
-            },
-        )
+            }
+        })
     }
 
     proptest! {
@@ -867,7 +1075,7 @@ mod proptests {
             initial in prop_oneof![Just(Slot::A), Just(Slot::B)],
             m in manifest_strategy(),
         ) {
-            let mut core = OtaCore::new(initial);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
             core.start_download(m).unwrap();
             prop_assert_ne!(core.target_slot().unwrap(), core.active_slot());
         }
@@ -879,7 +1087,7 @@ mod proptests {
             m in manifest_strategy(),
             chunks in proptest::collection::vec(0u32..=MAX_CHUNK_BYTES * 2, 0..32),
         ) {
-            let mut core = OtaCore::new(Slot::A);
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
             core.start_download(m).unwrap();
             for c in chunks {
                 let _ = core.write_chunk(c);
@@ -895,7 +1103,7 @@ mod proptests {
             initial in prop_oneof![Just(Slot::A), Just(Slot::B)],
             m in manifest_strategy(),
         ) {
-            let mut core = OtaCore::new(initial);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
             core.start_download(m).unwrap();
             // Pump bytes to completion.
             let mut left = m.size_bytes;
@@ -922,11 +1130,12 @@ mod proptests {
                 version: 1,
                 size_bytes: size,
                 sha256: digest,
+                target: TEST_TARGET,
                 sig_alg: SIG_ALG_ED25519,
                 sig_len: 64,
                 signature: [0u8; MAX_SIG_BYTES],
             };
-            let mut core = OtaCore::new(initial);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
             core.start_download(m).unwrap();
             let mut left = size;
             while left > 0 {
@@ -950,7 +1159,7 @@ mod proptests {
             m in manifest_strategy(),
             supplied in any::<[u8; 32]>(),
         ) {
-            let mut core = OtaCore::new(Slot::A);
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
             core.start_download(m).unwrap();
             let mut left = m.size_bytes;
             while left > 0 {
@@ -978,10 +1187,11 @@ mod proptests {
             do_first_swap in any::<bool>(),
             digest in any::<[u8; 32]>(),
         ) {
-            let mut core = OtaCore::new(initial);
+            let mut core = OtaCore::new(initial, TEST_TARGET, 0);
             if do_first_swap {
                 let m = OtaManifest {
                     version: 1, size_bytes: 64, sha256: digest,
+                    target: TEST_TARGET,
                     sig_alg: SIG_ALG_ED25519, sig_len: 64,
                     signature: [0u8; MAX_SIG_BYTES],
                 };
@@ -1018,24 +1228,36 @@ mod kani_proofs {
     fn any_small_manifest(max_size: u32) -> OtaManifest {
         let size: u32 = kani::any();
         kani::assume(size > 0 && size <= max_size);
+        let version: u32 = kani::any();
+        // The harness cores run with a floor of 0; version 0 is
+        // (correctly) refused as StaleVersion and proofs that need a
+        // successful verify assume past it.
+        kani::assume(version > 0);
         OtaManifest {
-            version: kani::any(),
+            version,
             size_bytes: size,
             sha256: kani::any(),
+            target: TEST_TARGET,
             sig_alg: SIG_ALG_ED25519,
             sig_len: 64,
             signature: [0u8; MAX_SIG_BYTES],
         }
     }
 
-    /// Like [`any_small_manifest`] but with nondeterministic `sig_alg`
-    /// and `sig_len`, so no-panic and refusal proofs cover unknown ids
-    /// and arbitrary declared lengths (the signature *bytes* stay
-    /// concrete — the core never reads them beyond slicing).
+    /// Like [`any_small_manifest`] but with nondeterministic `sig_alg`,
+    /// `sig_len`, `version` and `target`, so no-panic and refusal proofs
+    /// cover unknown ids, arbitrary declared lengths, stale versions and
+    /// foreign hardware targets (the signature *bytes* stay concrete —
+    /// the core never reads them beyond slicing).
     fn any_manifest_nondet_sig(max_size: u32) -> OtaManifest {
         let mut m = any_small_manifest(max_size);
         m.sig_alg = SigAlgId(kani::any());
         m.sig_len = kani::any();
+        m.version = kani::any();
+        m.target = HwTarget {
+            class: kani::any(),
+            rev: kani::any(),
+        };
         m
     }
 
@@ -1045,7 +1267,7 @@ mod kani_proofs {
     fn ota_p01_target_never_active() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
         let m = any_small_manifest(MAX_IMAGE_BYTES);
         core.start_download(m).unwrap();
         let t = core.target_slot().unwrap();
@@ -1067,7 +1289,7 @@ mod kani_proofs {
     fn ota_p02_swap_requires_ready() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
 
         // From Idle: must fail.
         assert!(core.swap() == Err(OtaError::WrongState));
@@ -1077,6 +1299,7 @@ mod kani_proofs {
             version: 1,
             size_bytes: 8,
             sha256: kani::any(),
+            target: TEST_TARGET,
             sig_alg: SIG_ALG_ED25519,
             sig_len: 64,
             signature: [0u8; MAX_SIG_BYTES],
@@ -1108,7 +1331,7 @@ mod kani_proofs {
     /// chunk sizes (in or out of range).
     #[kani::proof]
     fn ota_p03_bytes_bounded() {
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         let m = any_small_manifest(64);
         let total = m.size_bytes;
         core.start_download(m).unwrap();
@@ -1142,7 +1365,7 @@ mod kani_proofs {
     fn ota_p04_no_panic_any_sequence() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
 
         for _ in 0..4 {
             let op: u8 = kani::any();
@@ -1197,7 +1420,7 @@ mod kani_proofs {
     fn ota_p05_ready_requires_matching_digest() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
 
         // Size bounded to one chunk so the download finishes in one write.
         let m = any_small_manifest(MAX_CHUNK_BYTES);
@@ -1236,7 +1459,7 @@ mod kani_proofs {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
         let do_swap_first: bool = kani::any();
-        let mut core = OtaCore::new(init_slot);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
 
         // Fresh boot: no swap recorded → rollback must refuse, no flip.
         if !do_swap_first {
@@ -1279,7 +1502,7 @@ mod kani_proofs {
     fn ota_p07_unknown_alg_never_ready() {
         let initial: bool = kani::any();
         let init_slot = if initial { Slot::A } else { Slot::B };
-        let mut core = OtaCore::new(init_slot);
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
 
         let mut m = any_small_manifest(MAX_CHUNK_BYTES);
         m.sig_alg = SigAlgId(kani::any());
@@ -1298,6 +1521,64 @@ mod kani_proofs {
         assert!(core.pending_manifest().is_none());
         assert!(core.swap() == Err(OtaError::WrongState));
     }
+
+    /// OTA-P08 — anti-rollback (SWREQ-OTA-003). For *any* floor and *any*
+    /// manifest version, with an accepting verifier and a matching
+    /// digest, `verify` reaches `Ready` **iff** the version is strictly
+    /// above the floor; at or below, the refusal is `StaleVersion`, the
+    /// machine returns to `Idle`, and the floor itself is unchanged.
+    #[kani::proof]
+    fn ota_p08_stale_version_never_ready() {
+        let initial: bool = kani::any();
+        let init_slot = if initial { Slot::A } else { Slot::B };
+        let floor: u32 = kani::any();
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, floor);
+
+        let mut m = any_small_manifest(MAX_CHUNK_BYTES);
+        m.version = kani::any();
+        let digest = m.sha256;
+        core.start_download(m).unwrap();
+        core.write_chunk(m.size_bytes).unwrap();
+        core.finish_download().unwrap();
+
+        let res = core.verify(&AlwaysAccept, &digest);
+        if m.version <= floor {
+            assert!(res == Err(OtaError::StaleVersion));
+            assert!(core.state() == OtaState::Idle);
+            assert!(core.swap() == Err(OtaError::WrongState));
+        } else {
+            assert!(res == Ok(()));
+        }
+        assert!(core.min_version() == floor); // verify never moves the floor
+    }
+
+    /// OTA-P09 — hardware-target binding (SWREQ-OTA-003). For *any*
+    /// manifest target different from the device's, `verify` refuses with
+    /// `WrongTarget` and the machine never reaches `Ready`, even with an
+    /// accepting verifier and a matching digest.
+    #[kani::proof]
+    fn ota_p09_wrong_target_never_ready() {
+        let initial: bool = kani::any();
+        let init_slot = if initial { Slot::A } else { Slot::B };
+        let mut core = OtaCore::new(init_slot, TEST_TARGET, 0);
+
+        let mut m = any_small_manifest(MAX_CHUNK_BYTES);
+        m.target = HwTarget {
+            class: kani::any(),
+            rev: kani::any(),
+        };
+        kani::assume(m.target != TEST_TARGET);
+        let digest = m.sha256;
+        core.start_download(m).unwrap();
+        core.write_chunk(m.size_bytes).unwrap();
+        core.finish_download().unwrap();
+
+        let res = core.verify(&AlwaysAccept, &digest);
+        assert!(res == Err(OtaError::WrongTarget));
+        assert!(core.state() == OtaState::Idle);
+        assert!(core.pending_manifest().is_none());
+        assert!(core.swap() == Err(OtaError::WrongState));
+    }
 }
 
 /// Unit tests pinning behaviors a cargo-mutants pass reported untested.
@@ -1312,11 +1593,12 @@ mod mutation_tests {
             version: 7,
             size_bytes: 64,
             sha256: [0x5Au8; 32],
+            target: TEST_TARGET,
             sig_alg: SIG_ALG_ED25519,
             sig_len: 64,
             signature: [0u8; MAX_SIG_BYTES],
         };
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         assert_eq!(core.pending_manifest(), None);
         core.start_download(m).unwrap();
         assert_eq!(core.pending_manifest(), Some(m));

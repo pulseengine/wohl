@@ -45,7 +45,9 @@ impl SignatureVerifier for Ed25519Verifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{MAX_SIG_BYTES, OtaCore, OtaError, OtaState, SIG_ALG_ED25519, Slot};
+    use crate::engine::{
+        MAX_SIG_BYTES, OtaCore, OtaError, OtaState, SIG_ALG_ED25519, Slot, TEST_TARGET,
+    };
     use ed25519_dalek::{Signer, SigningKey};
 
     /// Deterministic test key — fixed seed, no RNG.
@@ -58,6 +60,7 @@ mod tests {
             version: 1,
             size_bytes: 64,
             sha256,
+            target: TEST_TARGET,
             sig_alg: SIG_ALG_ED25519,
             sig_len: 64,
             signature: [0u8; MAX_SIG_BYTES],
@@ -81,7 +84,7 @@ mod tests {
         let m = signed_manifest(&key, digest);
         let verifier = Ed25519Verifier::new(key.verifying_key().to_bytes());
 
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         run_update(&mut core, m);
         core.verify(&verifier, &digest).unwrap();
         assert_eq!(core.state(), OtaState::Ready { slot: Slot::B });
@@ -109,7 +112,7 @@ mod tests {
             (tampered_size, digest),
             (tampered_sig, digest),
         ] {
-            let mut core = OtaCore::new(Slot::A);
+            let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
             core.start_download(m).unwrap();
             let mut left = m.size_bytes;
             while left > 0 {
@@ -129,7 +132,7 @@ mod tests {
         let other = SigningKey::from_bytes(&[0x43u8; 32]);
         let wrong_verifier = Ed25519Verifier::new(other.verifying_key().to_bytes());
         let m = signed_manifest(&key, digest);
-        let mut core = OtaCore::new(Slot::A);
+        let mut core = OtaCore::new(Slot::A, TEST_TARGET, 0);
         run_update(&mut core, m);
         assert_eq!(
             core.verify(&wrong_verifier, &digest),

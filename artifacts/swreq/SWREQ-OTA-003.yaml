@@ -1,0 +1,50 @@
+artifacts:
+  - id: SWREQ-OTA-003
+    type: sw-req
+    title: "OTA-P08/P09: anti-rollback and hardware-target binding of signed manifests"
+    status: verified
+    description: >
+      A correctly signed OTA manifest shall additionally be bound to the
+      device and to firmware freshness, so that signature replay cannot
+      downgrade or cross-flash a node:
+        - the canonical signed header starts with the fixed
+          domain-separation prefix "WOHL-OTA" plus a format-version byte,
+          so an OTA-manifest signature can never be confused with a
+          signature the same key made over another message type;
+        - the manifest carries the hardware target (node class and
+          hardware revision) inside the signed header; the device holds
+          its own compiled-in target and refuses a mismatch with a
+          distinct error (WrongTarget) before the verifier is consulted;
+        - the device holds an anti-rollback version floor from monotonic,
+          tamper-resistant storage; after the signature verifies, a
+          manifest whose version is at or below the floor is refused with
+          a distinct error (StaleVersion) and never reaches Ready;
+        - the floor advances only on confirm_swap (to the confirmed
+          image's version, never backwards), so an unconfirmed update can
+          still be legitimately rolled back, and a rolled-back image's
+          version never becomes the floor.
+      Raised by security review of the SWREQ-OTA-002 change and adopted
+      while the manifest wire format is still unbuilt, for the same
+      reason as decision pqc-ota-agile: adding the fields later would be
+      the format break the format exists to avoid.
+    tags: [ota, firmware, anti-rollback, downgrade, replay, security, kani]
+    fields:
+      req-type: safety
+      priority: must
+      verification-criteria: >
+        Falsification tests in crates/wohl-ota (engine.rs): a manifest
+        for a foreign target is refused with the verifier consulted 0
+        times; versions at or below the floor are refused even with an
+        accepting verifier and matching digest while floor+1 passes; the
+        floor moves only on confirm_swap and the confirmed version is
+        itself refused afterwards (replay); rollback keeps the floor and
+        a later confirm_swap does not smuggle the rolled-back version in.
+        Kani proofs OTA-P08 (Ready iff version strictly above the floor,
+        for any floor and any version; the floor never moves in verify)
+        and OTA-P09 (any foreign target never reaches Ready). CI job
+        "Kani: wohl-ota" gates the proofs.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-008
+      - type: refines
+        target: SWREQ-OTA-002
