@@ -383,10 +383,30 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           find artifacts -type f -name "*.tar.gz" -exec cp {} release-assets/ \;
-          # The composed Matter wasm (from build-wasm) ships too — it flows
-          # through the same SHA256SUMS + cosign + SLSA chain as the binaries.
-          find artifacts -type f -name "*.wasm" -exec cp {} release-assets/ \;
+          # The standalone composed Matter wasm is NOT published while the
+          # verified-seam spikes still link rs-matter's test device module
+          # (see tools/commissioning-scan.sh's waiver). Its signed copy
+          # stays inside the evidence bundle as attestation evidence; the
+          # standalone asset returns with the attestation-cert work, when
+          # the waiver drops and the scan covers it.
           ls -la release-assets/
+      - name: Commissioning material scan on every standalone asset (SWREQ-MATTER-009)
+        run: |
+          set -euo pipefail
+          tools/commissioning-scan.sh --self-test
+          find release-assets -type f -name "*.tar.gz" | while read -r t; do
+            case "$t" in
+              *evidence-bundle*)
+                # WAIVED, loudly: the bundle carries the signed composed
+                # component as attestation evidence; it is covered when
+                # the seam spikes are cleaned (attestation-cert work).
+                echo "WAIVED: $t (attestation evidence; not a commissionable artifact)"
+                continue;;
+            esac
+            d=$(mktemp -d) && tar -xzf "$t" -C "$d"
+            find "$d" -type f -print0 | xargs -0 -r tools/commissioning-scan.sh
+            rm -rf "$d"
+          done
 
       # CycloneDX SBOM for wohl-hub. Generated *before* SHA256SUMS so
       # its digest is captured in the checksum manifest; the cosign

@@ -1,0 +1,67 @@
+artifacts:
+  - id: SWREQ-MATTER-009
+    type: sw-req
+    title: "MATTER-P09: per-device commissioning credentials, owner-opened window"
+    status: implemented
+    description: >
+      The Matter commissioning lane shall run only on per-device
+      commissioning credentials, and shall accept pairing only inside a
+      window the owner opened.
+
+      Credentials: the PASE passcode and the discriminator are loaded at
+      startup from an owner-provisioned file (WOHL_COMMISSIONING_CONFIG,
+      default /etc/wohl/commissioning.conf), like every other
+      downstream secret. No passcode or discriminator is compiled into
+      any wohl binary. A passcode on the Matter spec's invalid list
+      (the repeated-digit values, the two sequential values, zero) or
+      outside 1..=99999998, and a discriminator above 4095, shall be
+      refused loudly at load. Without the file the Matter lane shall
+      not start at all (fail closed); with an invalid file startup
+      fails with an error, never with a fallback value. The publicly
+      known CSA test passcode is refused like the spec's invalid list.
+      The credentials file must be a regular file with no world access
+      and no group write (0600 or 0640), checked on the opened handle.
+      Logs and Debug formatting shall never print the passcode, and no
+      QR or manual pairing code is written to the journal.
+
+      Window: an uncommissioned hub shall never open a commissioning
+      window on its own. The owner requests one by creating a trigger
+      file next to the fabric store; the request is consumed on every
+      boot before any branch on commissioning state (single-use, a
+      restart does not reopen it, a commissioned hub discards it), and
+      the window is capped at the Matter spec maximum of 15 minutes.
+      A trigger is honored only as a regular file (never a symlink)
+      owned by root or the fabric store's owner, with no group or world
+      write bit, modified within the last hour; an untrusted or stale
+      trigger is spent and refused. An uncommissioned hub without a
+      pending request runs unpairable and says so in its log.
+
+      Attestation: the shipped device-attestation chain is the CSA
+      example chain for the test vendor allocation, carried as a
+      documented exception until a certification chain exists; pairing
+      security rests on the per-device passcode and the owner-opened
+      window, never on the attestation chain.
+    tags: [matter, bridge, commissioning, security, fail-closed]
+    fields:
+      req-type: safety
+      priority: must
+      verification-criteria: >
+        Unit level: a valid provisioning file parses; every passcode on
+        the spec's invalid list is refused; out-of-range passcode and
+        discriminator are refused; missing or unknown keys are refused;
+        Debug output never contains the passcode; the window trigger
+        opens at most once (created, consumed, absent on the next
+        check). Release gate: tools/commissioning-scan.sh is red on any
+        source reference to rs-matter's test device module outside the
+        waived verified-seam spikes, on the CSA test passcode as a
+        source literal, and on test identity or passcode bytes in a
+        scanned binary; its --self-test proves each planted marker
+        turns the scanner red. Interop CI: chip-tool commissions the
+        device only with a CI-provisioned passcode after the trigger
+        file was created, and the device log shows the owner-opened
+        window, not an auto-opened one.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-006
+      - type: refines
+        target: SWREQ-MATTER-004

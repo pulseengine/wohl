@@ -353,6 +353,13 @@ jobs:
         # uses unstable rustc_attrs that current nightly no longer accepts.
         # Unlocked resolution picks newer rustix that compiles cleanly.
         run: cargo install cargo-fuzz
+      - name: Build every fuzz target
+        # An engine API change that breaks a target the smoke below does
+        # not run stayed green on PRs and only broke the nightly fuzz
+        # (fuzz_ota, 2026-12-12). Building all seven is cheap; the
+        # time-boxed runs stay on the two historically fruitful targets.
+        working-directory: wohl
+        run: cargo fuzz build
       - name: Fuzz fuzz_leak
         working-directory: wohl
         run: cargo fuzz run fuzz_leak -- -max_total_time=60
@@ -810,6 +817,11 @@ jobs:
         run: |
           cargo build -p wohl-matter-bridge --features rs-matter-backend --example matter-device
           cargo build -p wohl-matter-bridge --example presence-stub
+      - name: Commissioning material scan on the built device binary (SWREQ-MATTER-009)
+        working-directory: wohl
+        run: |
+          tools/commissioning-scan.sh --self-test
+          tools/commissioning-scan.sh target/debug/examples/matter-device
       - name: Interop — chip-tool commissions, reads BooleanState, drives the presence lane
         working-directory: wohl
         run: |
@@ -837,9 +849,18 @@ jobs:
           PRESENCE_CONF=$(mktemp)
           printf 'url = http://127.0.0.1:%s\ninput = VI_Test\nhb_input = VI_TestHB\noff_delay_secs = 8\nheartbeat_secs = 5\n' "$PORT" > "$PRESENCE_CONF"
 
+          # Per-device commissioning credentials (SWREQ-MATTER-009): a
+          # CI-provisioned passcode/discriminator, and the owner's
+          # single-use open-window trigger. Without both, the device is
+          # unpairable by design.
+          COMM_CONF=$(mktemp)
+          printf 'passcode = 73625190\ndiscriminator = 2212\n' > "$COMM_CONF"
+
           STATE=$(mktemp -d)
+          touch "$STATE/open-commissioning"
           WOHL_MATTER_STATE_DIR="$STATE" \
           WOHL_PRESENCE_CONFIG="$PRESENCE_CONF" \
+          WOHL_COMMISSIONING_CONFIG="$COMM_CONF" \
           WOHL_PRESENCE_ALLOW_SHORT_DELAYS=1 \
             ./target/debug/examples/matter-device > device.log 2>&1 &
           DEV=$!
@@ -848,8 +869,16 @@ jobs:
           echo "::group::device.log"; cat device.log; echo "::endgroup::"
           if ! kill -0 "$DEV" 2>/dev/null; then echo "::error::device exited early"; exit 1; fi
 
-          echo "::group::commission (pairing onnetwork node=1 pin=20202021)"
-          sudo "$CT" pairing onnetwork 1 20202021 --bypass-attestation-verifier true 2>&1 | tee pair.log
+          # The window must be the owner-opened one, never an auto-open
+          # (SWREQ-MATTER-009), and the single-use trigger must be gone.
+          grep -q "owner-opened commissioning window" device.log \
+            || { echo "::error::device did not report an owner-opened window"; cat device.log; kill "$DEV" "$STUB" 2>/dev/null; exit 1; }
+          if [ -e "$STATE/open-commissioning" ]; then
+            echo "::error::open-commissioning trigger not consumed (window would reopen on restart)"; kill "$DEV" "$STUB" 2>/dev/null; exit 1
+          fi
+
+          echo "::group::commission (pairing onnetwork node=1, CI-provisioned pin)"
+          sudo "$CT" pairing onnetwork 1 73625190 --bypass-attestation-verifier true 2>&1 | tee pair.log
           PR=${PIPESTATUS[0]}
           echo "::endgroup::"
           if [ "$PR" -ne 0 ]; then echo "::error::commissioning FAILED (exit $PR)"; echo "---device.log---"; cat device.log; kill "$DEV" "$STUB" 2>/dev/null; exit 1; fi
@@ -917,6 +946,21 @@ jobs:
 
           kill "$DEV" "$STUB" 2>/dev/null || true
           echo "INTEROP-OK: commissioning, BooleanState read, presence On/Off+hold+cancel, heartbeat repair, fail-soft 401"
+
+  commissioning-scan:
+    # SWREQ-MATTER-009: no CSA test commissioning material in the
+    # sources (the interop job scans the built device binary with the
+    # same script). The --self-test is the planted red: each marker,
+    # planted into a scratch file, must turn the scanner red before the
+    # real scan's green means anything.
+    name: Commissioning material scan (sources)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Self-test (planted red), then scan the sources
+        run: |
+          tools/commissioning-scan.sh --self-test
+          tools/commissioning-scan.sh
 
   # Committed scripts get run on macOS, where /bin/bash is 3.2 and
   # /usr/bin/python3 is 3.9, while every other job here runs newer tools, so

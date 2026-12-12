@@ -47,33 +47,57 @@ use log::{debug, error, info, warn};
 
 use rs_matter::crypto::{Crypto, Rng};
 use rs_matter::dm::clusters::app::on_off::{self, NoLevelControl, OnOffHooks};
+use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 use rs_matter::dm::clusters::decl::boolean_state;
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
-use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DeviceType, Endpoint, Node, ReadContext};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
-use rs_matter::pairing::DiscoveryCapabilities;
-use rs_matter::pairing::qr::QrTextType;
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::persist::VENDOR_KEYS_START;
 use rs_matter::respond::DefaultResponder;
-use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
+use rs_matter::sc::pase::{
+    MAX_COMM_WINDOW_TIMEOUT_SECS, Spake2pVerifierPassword, Spake2pVerifierPasswordRef,
+};
 use rs_matter::transport::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::transport::exchange::MatterBuffers;
 use rs_matter::utils::init::InitMaybeUninit;
 use rs_matter::utils::select::Coalesce;
 use rs_matter::{
-    MATTER_PORT, Matter, clusters, crypto::default_crypto, devices, root_endpoint, with,
+    BasicCommData, MATTER_PORT, Matter, clusters, crypto::default_crypto, devices, root_endpoint,
+    with,
 };
 
 use static_cell::StaticCell;
 
 use crate::cache::{AttributeCache, AttributeKey, AttributeValue};
 use crate::cluster::MatterCluster;
+use crate::dev_att::{DAC_PRIVKEY, WOHL_DEV_ATT};
 use crate::presence::{HttpActuator, PresenceConfig};
+use crate::provisioning::CommissioningData;
+
+/// The wohl hub's Basic Information. VID/PID stay at the CSA test
+/// allocation (0xFFF1/0x8001) because the shipped attestation chain
+/// (the test-DAC exception, [`crate::dev_att`]) is issued for exactly
+/// that pair; an attestation chain naming one identity while Basic
+/// Information claims another would fail device attestation outright.
+/// Everything else is wohl's own.
+const WOHL_DEV_DET: BasicInfoConfig = BasicInfoConfig {
+    vid: 0xFFF1,
+    pid: 0x8001,
+    hw_ver: 1,
+    hw_ver_str: "1",
+    sw_ver: 1,
+    sw_ver_str: "1",
+    serial_no: "wohl-hub-dev",
+    manufacturing_date: "20261001",
+    product_name: "wohl hub",
+    vendor_name: "pulseengine",
+    device_name: "Wohl",
+    ..BasicInfoConfig::new()
+};
 
 /// Matter Device Type Library id for a Water Leak Detector
 /// (Matter 1.2+, DTL `0x0043`). This rs-matter revision does not
@@ -126,10 +150,30 @@ static IM_STATE: StaticCell<InteractionModelState> = StaticCell::new();
 /// Returns a `JoinHandle` for the dedicated thread; today nothing
 /// joins it — the thread runs for the lifetime of the process. A
 /// future slice may add a shutdown signal.
+///
+/// Returns `Ok(None)` without starting anything when no per-device
+/// commissioning credentials are provisioned
+/// ([`CommissioningData::default_path`]): the Matter lane fails
+/// closed rather than running on well-known test credentials.
 pub fn start(
     state_dir: PathBuf,
     cache: Arc<AttributeCache>,
-) -> std::io::Result<JoinHandle<Result<(), Error>>> {
+) -> std::io::Result<Option<JoinHandle<Result<(), Error>>>> {
+    let comm_path = CommissioningData::default_path();
+    let comm = match CommissioningData::load(&comm_path) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            error!(
+                "[wohl-matter] no commissioning credentials at {comm_path:?}; \
+                 Matter lane NOT started. Provision per-device `passcode` and \
+                 `discriminator` there (or set WOHL_COMMISSIONING_CONFIG)."
+            );
+            return Ok(None);
+        }
+        Err(e) => {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+        }
+    };
     info!(
         "[wohl-matter] spawning commissioning thread (state_dir={:?})",
         state_dir
@@ -139,7 +183,8 @@ pub fn start(
     ThreadBuilder::new()
         .name("wohl-matter".into())
         .stack_size(550 * 1024)
-        .spawn(move || run_matter(state_dir, cache))
+        .spawn(move || run_matter(state_dir, cache, comm))
+        .map(Some)
 }
 
 /// The thread body: initialize the rs-matter stack and run forever.
@@ -147,7 +192,11 @@ pub fn start(
 /// Mirrors `examples/src/bin/onoff_light.rs::run` minus the application
 /// clusters. Returns only on a transport / mDNS / responder / data-model
 /// error — steady state is "block forever, serving controllers".
-fn run_matter(state_dir: PathBuf, cache: Arc<AttributeCache>) -> Result<(), Error> {
+fn run_matter(
+    state_dir: PathBuf,
+    cache: Arc<AttributeCache>,
+    comm: CommissioningData,
+) -> Result<(), Error> {
     info!("[wohl-matter] commissioning thread up; initializing Matter device");
     info!(
         "[wohl-matter] memory: Matter (BSS)={}B, IM Buffers (BSS)={}B, IM State (BSS)={}B",
@@ -156,15 +205,21 @@ fn run_matter(state_dir: PathBuf, cache: Arc<AttributeCache>) -> Result<(), Erro
         core::mem::size_of::<InteractionModelState>()
     );
 
-    // ── Step 1: Build the Matter instance using the *test* attestation
-    // & basic-info objects. These ship with rs-matter and embed the
-    // Test Vendor 1 (0xFFF1) CSA-reserved test allocation. SWARCH-WOHL-007
-    // says production builds will replace these with real DAC/CD/PAI
-    // chain — that's an attestation-cert PR, not commissioning scope.
+    // ── Step 1: Build the Matter instance. Basic Information and the
+    // attestation chain are wohl's own (the chain is the documented
+    // test-DAC exception, `crate::dev_att`); the PASE passcode and
+    // discriminator are the owner-provisioned per-device values —
+    // never a compiled-in constant (SWREQ-MATTER-009).
+    let comm_data = BasicCommData {
+        password: Spake2pVerifierPassword::new_from_ref(Spake2pVerifierPasswordRef::new(
+            &comm.passcode.to_le_bytes(),
+        )),
+        discriminator: comm.discriminator,
+    };
     let matter = MATTER.uninit().init_with(Matter::init(
-        &TEST_DEV_DET,
-        TEST_DEV_COMM,
-        &TEST_DEV_ATT,
+        &WOHL_DEV_DET,
+        comm_data,
+        &WOHL_DEV_ATT,
         MATTER_PORT,
     ));
 
@@ -172,7 +227,7 @@ fn run_matter(state_dir: PathBuf, cache: Arc<AttributeCache>) -> Result<(), Erro
     // satisfies SWREQ-MATTER-004 (fsync-durable fabric storage). The KV
     // scratch buffer now lives inside `Matter`; `matter.startup` replays
     // the persisted fabric set before any LAN socket is bound.
-    let store = DirKvBlobStore::new(state_dir);
+    let store = DirKvBlobStore::new(state_dir.clone());
     let kv = matter.kv(store);
     matter.startup(&kv)?;
     info!(
@@ -244,16 +299,40 @@ fn run_matter(state_dir: PathBuf, cache: Arc<AttributeCache>) -> Result<(), Erro
     let mut mdns = pin!(run_builtin_mdns(matter, &crypto));
     let mut transport = pin!(matter.run(&crypto, &socket, &socket, &socket));
 
-    // ── Step 8: If we have no commissioned fabric, print the QR code
-    // and open a basic commissioning window. Once a controller
-    // commissions us, this branch never runs again on subsequent boots
-    // — `is_commissioned()` returns true.
+    // ── Step 8: The commissioning window opens only when the OWNER
+    // asked for it (SWREQ-MATTER-009): a single-use trigger file in the
+    // state dir, consumed before the window opens so a restart does not
+    // reopen it. The trigger is consumed on EVERY boot, commissioned or
+    // not — a leftover request must not survive to fire after a later
+    // decommissioning. Without the trigger an uncommissioned hub runs
+    // unpairable — it never auto-opens a window on boot. The window
+    // itself is capped by rs-matter at the Matter spec maximum of
+    // 15 minutes and closes on expiry. No QR or manual pairing code is
+    // printed: either would put the pairing secret into the journal,
+    // and the owner already holds the provisioned passcode.
+    let window_requested = consume_window_trigger(&state_dir);
     if !matter.has_fabrics() {
-        warn!("[wohl-matter] no commissioned fabric — opening commissioning window");
-        matter.print_standard_qr_text(DiscoveryCapabilities::IP)?;
-        matter.print_standard_qr_code(QrTextType::Unicode, DiscoveryCapabilities::IP)?;
-        matter.open_basic_comm_window(MAX_COMM_WINDOW_TIMEOUT_SECS, &crypto, &())?;
+        if window_requested {
+            warn!(
+                "[wohl-matter] owner-opened commissioning window ({} s max); \
+                 pair with the provisioned passcode and discriminator",
+                MAX_COMM_WINDOW_TIMEOUT_SECS
+            );
+            matter.open_basic_comm_window(MAX_COMM_WINDOW_TIMEOUT_SECS, &crypto, &())?;
+        } else {
+            warn!(
+                "[wohl-matter] no commissioned fabric and no open-window request; \
+                 running unpairable. To commission: create {:?} and restart the hub.",
+                window_trigger_path(&state_dir)
+            );
+        }
     } else {
+        if window_requested {
+            warn!(
+                "[wohl-matter] open-window request discarded: a fabric is already \
+                 commissioned (decommission first, then request a window again)"
+            );
+        }
         info!("[wohl-matter] fabric already commissioned — ready to serve controllers");
     }
 
@@ -642,9 +721,203 @@ fn pick_network_interface() -> Result<(std::net::Ipv4Addr, Vec<std::net::Ipv6Add
     Ok((ip, ipv6s, index))
 }
 
+/// Where the owner requests a commissioning window: a file they create
+/// next to the fabric store. Its presence is the request; it is
+/// removed (single-use) before the window opens.
+fn window_trigger_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join("open-commissioning")
+}
+
+/// Consume the owner's open-window request: true exactly when the
+/// trigger file existed, was trustworthy, and was removed. Removing it
+/// FIRST means a restart never reopens a window the owner asked for
+/// once; if the remove fails the window does not open (fail closed)
+/// rather than opening on every future boot.
+///
+/// Whoever can create the trigger can open pairing, so a trigger is
+/// honored only when it is a regular file (never a symlink), owned by
+/// root or by the hub's own uid, and writable by nobody else. An
+/// untrusted trigger is still removed — the request is spent — but
+/// refused.
+fn consume_window_trigger(state_dir: &std::path::Path) -> bool {
+    let path = window_trigger_path(state_dir);
+    let trusted = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => match trigger_trust_error(state_dir, &meta) {
+            None => true,
+            Some(why) => {
+                error!(
+                    "[wohl-matter] window trigger {path:?} refused ({why}); \
+                     removing it and NOT opening a commissioning window"
+                );
+                false
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) => {
+            error!("[wohl-matter] cannot inspect window trigger {path:?} ({e}); refusing");
+            false
+        }
+    };
+    match std::fs::remove_file(&path) {
+        Ok(()) => trusted,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            error!(
+                "[wohl-matter] cannot consume window trigger {path:?} ({e}); \
+                 NOT opening a commissioning window"
+            );
+            false
+        }
+    }
+}
+
+/// How old an open-window request may be and still be honored. The
+/// owner creates the trigger and restarts the hub right away; a
+/// trigger from a forgotten earlier attempt must not open a window
+/// weeks later when the hub finally reboots.
+const WINDOW_TRIGGER_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Why a trigger file's metadata is not trustworthy, or `None` when it
+/// is: a regular file, owned by root or by the owner of the fabric
+/// store itself (the hub user, by construction), with no group or
+/// world write bit, created within [`WINDOW_TRIGGER_MAX_AGE`].
+#[cfg(unix)]
+fn trigger_trust_error(
+    state_dir: &std::path::Path,
+    meta: &std::fs::Metadata,
+) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    if !meta.is_file() {
+        return Some("not a regular file");
+    }
+    let Ok(dir_meta) = std::fs::metadata(state_dir) else {
+        return Some("fabric store unreadable, cannot establish the owner");
+    };
+    if meta.uid() != 0 && meta.uid() != dir_meta.uid() {
+        return Some("not owned by root or the fabric store's owner");
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Some("group- or world-writable");
+    }
+    match meta.modified().map(|t| t.elapsed()) {
+        Ok(Ok(age)) if age <= WINDOW_TRIGGER_MAX_AGE => None,
+        // A clock that says the file is from the future is a clock
+        // problem, not an attack; honor the request.
+        Ok(Err(_)) => None,
+        Ok(Ok(_)) => Some("older than the one-hour request window"),
+        Err(_) => Some("modification time unreadable"),
+    }
+}
+
+/// Non-Unix builds cannot check ownership, so they fail closed.
+#[cfg(not(unix))]
+fn trigger_trust_error(
+    _state_dir: &std::path::Path,
+    _meta: &std::fs::Metadata,
+) -> Option<&'static str> {
+    Some("ownership checks unsupported on this platform")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // rivet: verifies SWREQ-MATTER-009
+    #[cfg(unix)]
+    #[test]
+    fn window_trigger_is_single_use() {
+        let dir = std::env::temp_dir().join(format!("wohl-trigger-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!consume_window_trigger(&dir), "no trigger file, no window");
+        std::fs::write(window_trigger_path(&dir), b"").unwrap();
+        set_trigger_mode(&dir, 0o600);
+        assert!(consume_window_trigger(&dir), "trigger file opens once");
+        assert!(
+            !consume_window_trigger(&dir),
+            "consumed: a restart must not reopen"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn set_trigger_mode(dir: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            window_trigger_path(dir),
+            std::fs::Permissions::from_mode(mode),
+        )
+        .unwrap();
+    }
+
+    // rivet: verifies SWREQ-MATTER-009
+    // Planted: a trigger anyone else could have written must be refused
+    // AND spent — never honored, never left to retry on the next boot.
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_window_trigger_is_refused_and_spent() {
+        for mode in [0o666u32, 0o622, 0o620] {
+            let dir = std::env::temp_dir()
+                .join(format!("wohl-trigger-perm-{mode:o}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(window_trigger_path(&dir), b"").unwrap();
+            set_trigger_mode(&dir, mode);
+            assert!(
+                !consume_window_trigger(&dir),
+                "mode {mode:o} trigger must be refused"
+            );
+            assert!(
+                !window_trigger_path(&dir).exists(),
+                "refused trigger must still be consumed"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    // rivet: verifies SWREQ-MATTER-009
+    // Planted: a request from a forgotten earlier attempt (older than
+    // the one-hour request window) must be refused and spent.
+    #[cfg(unix)]
+    #[test]
+    fn stale_window_trigger_is_refused_and_spent() {
+        let dir = std::env::temp_dir().join(format!("wohl-trigger-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(window_trigger_path(&dir), b"").unwrap();
+        set_trigger_mode(&dir, 0o600);
+        let old = std::time::SystemTime::now() - (WINDOW_TRIGGER_MAX_AGE * 2);
+        std::fs::File::options()
+            .write(true)
+            .open(window_trigger_path(&dir))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(
+            !consume_window_trigger(&dir),
+            "stale trigger must be refused"
+        );
+        assert!(
+            !window_trigger_path(&dir).exists(),
+            "stale trigger must still be consumed"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // rivet: verifies SWREQ-MATTER-009
+    // Planted: a symlink is not a trigger — honoring one would let a
+    // link into an attacker-writable place satisfy the ownership check.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_window_trigger_is_refused() {
+        let dir = std::env::temp_dir().join(format!("wohl-trigger-sym-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("elsewhere");
+        std::fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, window_trigger_path(&dir)).unwrap();
+        assert!(
+            !consume_window_trigger(&dir),
+            "symlink trigger must be refused"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn handler(cache: Arc<AttributeCache>, wohl_endpoint_id: u32) -> CacheBooleanState {
         CacheBooleanState::new(Dataver::new(1), cache, wohl_endpoint_id)

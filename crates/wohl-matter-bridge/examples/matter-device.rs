@@ -9,9 +9,11 @@
 //!
 //! Build: `cargo build -p wohl-matter-bridge --features rs-matter-backend \
 //!            --example matter-device`
-//! The device opens a commissioning window with the standard CHIP test
-//! credentials (passcode 20202021, discriminator 3840 via TEST_DEV_COMM) and
-//! exposes a WaterLeakDetector (device type 0x0043) on endpoint 1 with
+//! The device needs per-device commissioning credentials
+//! (`$WOHL_COMMISSIONING_CONFIG`, see `wohl_matter_bridge::provisioning`)
+//! and opens a commissioning window only when the owner's trigger file
+//! (`<state_dir>/open-commissioning`) exists at startup. It exposes a
+//! WaterLeakDetector (device type 0x0043) on endpoint 1 with
 //! BooleanState (0x0045) StateValue, served from the attribute cache.
 
 use std::path::PathBuf;
@@ -52,10 +54,16 @@ fn main() -> std::io::Result<()> {
     });
 
     eprintln!(
-        "[matter-device] starting commissionable device — passcode 20202021, discriminator 3840, \
+        "[matter-device] starting commissionable device — owner-provisioned credentials, \
          WaterLeakDetector BooleanState on endpoint 1"
     );
-    let handle = bridge.start_commissioning()?;
+    let Some(handle) = bridge.start_commissioning()? else {
+        eprintln!(
+            "[matter-device] no commissioning credentials provisioned \
+             (set WOHL_COMMISSIONING_CONFIG); refusing to start"
+        );
+        std::process::exit(3);
+    };
 
     match handle.join() {
         Ok(Ok(())) => Ok(()),
