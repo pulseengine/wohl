@@ -1,0 +1,59 @@
+artifacts:
+  - id: SYSREQ-WOHL-010
+    type: system-req
+    title: "Runtime diagnostics and fault-injection capability"
+    status: draft
+    description: >
+      The system shall make its safety mechanisms observable and
+      exercisable at runtime, so that a deployed hub can answer "which
+      protections are armed, which have fired, and would they still
+      fire" without a developer attaching to the process.
+
+      Observability: every detection mechanism's firing shall be
+      observable at a defined runtime point (today: the alert stream);
+      every silent refusal (a rejected registration, a dropped reading,
+      a capped alert list, a skipped packet) shall at least count, so
+      that an operator can distinguish "no faults" from "faults
+      discarded unseen". Detected faults shall be recorded in a fault
+      memory that survives a restart, with the mechanism, the time and
+      the triggering value.
+
+      Latent-fault coverage: every fail-open fallback shall have a
+      named detector for the fallback itself, distinct from the
+      mechanism it degrades — a dispatcher that silently stops
+      deduplicating, a presence lane running on its default, or a
+      caller that lost the OTA rollback window must each be visible at
+      runtime, not only in a code comment. This follows the latent-
+      fault treatment of IEC 60730-style supervision: the loss of a
+      protection is itself a fault to detect.
+
+      Fault injection: each mechanism shall name the fault that
+      exercises it and the expected detection, and the hub shall offer
+      an injection interface for those faults that is (a) gated on an
+      explicit owner-granted approval at the time of use, never a
+      standing enable, and (b) compiled out of certification builds,
+      with a release gate proving its absence from shipped binaries.
+      The detailed design carries the mechanism-by-mechanism inventory.
+
+      Supervision-layer gap (named, not waived): the supervision
+      system requirement requires a resetting watchdog; the shipped systemd unit
+      deliberately omits WatchdogSec pending sd_notify support in
+      wohl-hub, and the container image has no health check. The
+      diagnostics capability closes this by giving the supervisor
+      something truthful to watch.
+    tags: [diagnostics, fault-injection, latent-fault, observability, draft]
+    fields:
+      req-type: safety
+      priority: should
+      verification-criteria: >
+        Draft stage: the detailed-design inventory names, for every
+        mechanism, the injectable fault, the expected detection and the
+        runtime observation point, and for every fail-open fallback a
+        detector for the fallback itself; the runtime-exposure
+        inventory marks each item exists or missing with the code
+        evidence. Implementation slices will add per-slice criteria;
+        the injection interface's absence from certification builds is
+        verified by a planted-control symbol scan on release artifacts.
+    links:
+      - type: derives-from
+        target: STKH-WOHL-001

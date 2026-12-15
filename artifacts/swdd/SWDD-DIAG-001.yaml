@@ -1,0 +1,179 @@
+artifacts:
+  - id: SWDD-DIAG-001
+    type: sw-detail-design
+    title: "Runtime diagnostics and fault-injection: mechanism inventory and exposure design"
+    status: draft
+    description: >
+      Design-only survey for the diagnostics system requirement, from a code-evidence pass
+      over every engine, the hub and the Matter bridge (2026-12-12).
+      Three parts: (1) the safety-mechanism inventory with, per
+      mechanism, the injectable fault, the expected detection and the
+      runtime observation point; (2) what the runtime exposes today
+      versus what is missing; (3) a detector for each fail-open
+      fallback (the latent-fault set). No code changes in this slice.
+
+      ── 1. MECHANISM INVENTORY ──
+
+      Sensor-engine detectors (observation point for all: one
+      AlertOutput JSON line on hub stdout):
+      - leak edge detector (dry-to-wet only, repeat suppressed, no
+        auto-clear) — inject a wet event / a repeated wet / a dry;
+        expect water_leak once, then silence, then clear only on dry.
+      - temp freeze (<=) and overheat (>=), rapid drop (11x60 s window
+        max minus value, strict >) and rapid rise (consecutive delta,
+        strict >, needs a baseline) — inject boundary and
+        just-past-boundary readings, a slow 10-minute slide (drop
+        window) and a step (rise); expect the matching alert, and NO
+        alert exactly at a strict boundary.
+      - air six at-or-above watchpoints with dual severity — inject a
+        value at critical; expect BOTH warning and critical alerts.
+      - door opened-at-night (open edge inside the UTC night window,
+        wrap handled) and open-too-long (strict >, Tick-driven) —
+        inject an open at a night boundary and an open held past
+        max_open_sec with ticks; expect one night alert on the edge and
+        repeated timeout alerts while open (dedup is downstream).
+      - power overconsumption (strict >) and spike (abs delta strict >,
+        first reading never spikes) — inject boundary values and a
+        first-reading jump; expect the alert, and no spike without a
+        baseline.
+
+      Input-validation refusals (today mostly SILENT — the injection's
+      expected detection is a counter that does not exist yet):
+      - register_* table-full returns false; the hub discards the bool
+        (wohl-hub configure). Inject a 33rd zone: today invisible.
+      - readings for unregistered ids are ignored; alert arrays cap at
+        4/6 per reading, overflow dropped silently.
+      - CCSDS decode errors and JSON parse errors are logged to stderr
+        and skipped; the CCSDS quality byte (GOOD/STALE/ERROR) is not
+        read at all — an injected ERROR-quality packet is processed as
+        good. PM25/VOC/humidity/motion packet types drop silently.
+
+      Dispatcher (wohl-alert; observation: DispatchResult in-process,
+      alert presence/absence on stdout):
+      - dedup (300 s per zone+type, anchored at last send) — inject a
+        duplicate inside the window; expect no second emission.
+      - rate limit (10 per fixed minute window) — inject 11 alerts in a
+        minute; expect the 11th suppressed.
+      - subscription gate — inject an excluded alert; expect no
+        emission.
+      - fail-open at 64 recorded alerts: the alert still sends but is
+        not recorded, so DEDUP SILENTLY STOPS. Latent-fault detector:
+        see part 3.
+
+      Hub health supervision (relay-hs table, six apps, max_miss=3,
+      checked on Tick):
+      - inject: stall one monitor's event stream while ticks continue;
+        expect a health_miss AlertOutput naming the app.
+      - Caveats the injection must also pin: health_miss BYPASSES the
+        dispatcher (no dedup, no rate limit); it is not bridged to
+        Matter; a deployment with no power sensors still gets APP_POWER
+        misses; and in --ccsds mode the health check NEVER RUNS because
+        packet_to_event has no Tick arm — the same gap also disables
+        door.check_timeouts and alert.clear_expired on CCSDS-only
+        hubs. This is the single largest detection gap found.
+
+      OTA core (13 refusal/error variants from WrongState through
+      UnknownSigAlg, WrongTarget, StaleVersion, BadImageDigest,
+      UnconfirmedSwap, NothingToConfirm; observation: Result +
+      in-process inspectors only — wohl-ota has no WIT world and no
+      runtime exposure):
+      - each variant has a crafting recipe (wrong alg id, wrong sig
+        length, foreign target class, version at or below the floor,
+        tampered digest, download during the rollback window,
+        confirm with nothing pending) already exercised by unit tests
+        and Kani harnesses OTA-P01..P10; the runtime slice must expose
+        the same refusals as observable events when OTA goes live.
+      - persistence of the anti-rollback floor and the unconfirmed-swap
+        tuple is the caller's duty; losing it is fail-open (see part 3).
+
+      Matter bridge:
+      - presence default-to-present (the MATTER-P08 fail-safe): inject a boot
+        with no command and a forced downstream mismatch; expect
+        present targeted, heartbeat repair, watchdog pulses
+        monotonically increasing (the CI stub's /force and /fail
+        endpoints are today's ONLY product-adjacent injection hooks).
+      - actuator fail-soft: inject armed 401s; expect retries with
+        backoff, no process death, state landing after the window.
+      - cache staleness: the attribute cache has NO expiry and the
+        quality byte never reaches it — an injected stale sensor keeps
+        its last value indefinitely and Matter serves it as current.
+        Expected detection today: none (gap).
+      - conversion guards (int16 saturation, no-value alerts skipped):
+        inject extreme readings; expect saturation, not wrap.
+      - commissioning window (the MATTER-P09 owner-opened window): inject an untrusted,
+        stale or already-consumed trigger; expect refusal, spent
+        trigger, and the refusal reason in the log.
+
+      Supervision layer:
+      - systemd Restart=always exists; WatchdogSec deliberately omitted
+        (deploy/systemd/wohl-hub.service) pending sd_notify in
+        wohl-hub; no container HEALTHCHECK; the health table is not
+        persisted across restarts. The system watchdog requirement's resetting
+        watchdog is therefore unmet at the supervision layer:
+        requirement present, deployment missing. The diagnostics
+        runtime slice should deliver sd_notify + WatchdogSec together.
+
+      ── 2. RUNTIME EXPOSURE: EXISTS vs MISSING ──
+
+      Exists: AlertOutput JSON lines on stdout (17 alert names);
+      ad-hoc eprintln logging on stderr (including leftover TMPDEBUG
+      lines in presence.rs — cleanup candidate); matter-core's
+      is-commissioned() WIT query (the only status query in the repo);
+      in-process getters (any_wet, rollback_target, unconfirmed_swap,
+      min_version, recent_count) not exported anywhere; the presence
+      lane's downstream watchdog pulse.
+
+      Missing (each a candidate slice, in rough value order):
+      (a) error/drop counters at every silent-drop site named in
+      part 1; (b) a fault memory surviving restart (mechanism, time,
+      value); (c) sd_notify + WatchdogSec (closes the supervision watchdog
+      gap); (d) live-data/status queries exported through the WIT
+      worlds (engine state, health table, dispatcher queue depth);
+      (e) staleness tracking: read the CCSDS quality byte, expire or
+      flag cache entries; (f) the owner-approval-gated injection
+      interface, compiled out of certification builds with a planted
+      release-gate control; (g) wiring the parsed-but-unused
+      rate_limit_per_minute and dedup_cooldown_sec config knobs or
+      deleting them (a config at two sites that silently does
+      nothing); (h) health-table persistence.
+
+      ── 3. LATENT-FAULT DETECTORS (fail-open set) ──
+
+      - Dispatcher table-full fail-open: when recent_count hits 64 the
+        alert sends but dedup stops recording. Detector: a counter of
+        unrecorded sends plus a diagnostic event on the first
+        occurrence per window; queue_depth==64 in DispatchResult is
+        already computed and only needs exporting.
+      - Presence default-to-present: the fallback is by design, but
+        nothing records that the lane is RUNNING on the default.
+        Detector: a presence-source flag (commanded vs default) in the
+        status query and a diagnostic event when a heartbeat sends a
+        defaulted value; the downstream liveness pulse already covers
+        bridge death, not defaulted-but-alive.
+      - OTA caller persistence loss: a reset that loses the persisted
+        unconfirmed tuple silently drops the pending floor advance.
+        Detector: on boot, compare the persisted floor against the
+        running image's version; an image version above the floor with
+        no unconfirmed record is the signature of lost state and must
+        raise a diagnostic event before any new download is allowed.
+      - CCSDS no-Tick gap: health checks, door timeouts and dispatcher
+        expiry silently never run. Detector until the Tick source
+        lands: the hub refuses --ccsds without an internal tick, or
+        counts checks-performed and exposes zero as a fault.
+    tags: [diagnostics, fault-injection, latent-fault, inventory, draft]
+    fields:
+      unit: "cross-cutting: crates/wohl-*/plain/src/engine.rs, crates/wohl-hub, crates/wohl-matter-bridge, deploy/systemd"
+      function: "design survey — no code in this slice"
+      algorithm: >
+        Slice order proposed: (1) counters + fault memory in the hub;
+        (2) sd_notify + WatchdogSec; (3) status queries through WIT;
+        (4) staleness/quality handling; (5) injection interface behind
+        an owner grant, excluded from certification builds, with a
+        planted release-gate control proving its absence. The shared
+        WIT diagnostics world (kiln-hosted) follows the fleet
+        standards study and is not designed here.
+    links:
+      - type: refines
+        target: SWARCH-WOHL-006
+      - type: satisfies
+        target: SWREQ-DIAG-001
