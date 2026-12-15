@@ -19,7 +19,7 @@ use wohl_matter_bridge::{
 
 #[allow(
     dead_code,
-    reason = "config schema; `scheduler` wired when firmware-AADL scheduler thread lands, `alerts` wired by Track D (wohl-alert Verus dedup)"
+    reason = "config schema; `alerts` wired by Track D (wohl-alert Verus dedup)"
 )]
 #[derive(Deserialize, Clone, Debug)]
 struct HubConfig {
@@ -31,10 +31,9 @@ struct HubConfig {
     alerts: Option<AlertConfig>,
 }
 
-#[allow(
-    dead_code,
-    reason = "wired when scheduler thread (spar/wohl_system.aadl:207) lands"
-)]
+/// `tick_rate_ms` drives the CCSDS-mode internal tick source
+/// (spar/wohl_system.aadl:207 scheduler thread); JSON mode takes its
+/// ticks from the input stream instead.
 #[derive(Deserialize, Clone, Debug)]
 struct SchedulerConfig {
     tick_rate_ms: Option<u32>,
@@ -184,6 +183,11 @@ struct WohlHub {
     // Track the last tick time for housekeeping
     last_tick: u64,
 
+    // Schedule position (ARINC-653-style): frames advance per tick
+    // received, not per wall-clock millisecond, so the channel-1/2
+    // duties run regardless of what unit the tick's `time` carries.
+    tick_counter: u64,
+
     // Optional Matter bridge — populated when --matter / WOHL_MATTER is set.
     // When None (the default), wohl-hub behaves identically to 0.1.0.
     matter_bridge: Option<Box<dyn MatterBridge>>,
@@ -206,6 +210,7 @@ impl WohlHub {
             contact_zones: [(0, 0); 32],
             contact_zone_count: 0,
             last_tick: 0,
+            tick_counter: 0,
             matter_bridge: None,
         };
 
@@ -601,9 +606,16 @@ impl WohlHub {
                     .update_counter(APP_SCHEDULER, self.monitor_counters[5]);
                 self.last_tick = time;
 
-                // Compute minor frame from time (wrapping tick counter)
-                let minor = (time / 1000) as u32;
-                let major = (time / 60000) as u32;
+                // Minor/major frame from the tick COUNT (schedule
+                // position), not from the wall-clock `time` — the time
+                // field's unit is the event stream's (seconds in CCSDS
+                // mode, producer-defined in JSON mode) and is used only
+                // for duty math (door durations, dedup expiry). The
+                // channel-1/2 slots sit at minor frame 0, so duties run
+                // on the first tick and every 60th after (wohl#161).
+                let minor = (self.tick_counter % 60) as u32;
+                let major = (self.tick_counter / 60) as u32;
+                self.tick_counter = self.tick_counter.wrapping_add(1);
 
                 let tick_result = self.scheduler.process_tick(minor % 60, major);
 
@@ -861,52 +873,82 @@ fn now_seconds() -> u64 {
         .unwrap_or(0)
 }
 
-fn run_ccsds_mode(hub: &mut WohlHub) {
-    eprintln!("[wohl-hub] ready — reading CCSDS sensor packets from stdin (14 bytes each)");
+fn run_ccsds_mode(hub: &mut WohlHub, tick_rate_ms: u32) {
+    eprintln!(
+        "[wohl-hub] ready — reading CCSDS sensor packets from stdin (14 bytes each), internal tick every {} ms",
+        tick_rate_ms
+    );
 
-    let mut stdin = std::io::stdin().lock();
-    let mut buf = [0u8; sensor_wire::PACKET_SIZE];
-
-    loop {
-        match stdin.read_exact(&mut buf) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            // EAGAIN (WouldBlock) / EINTR (Interrupted) on a pipe are transient,
-            // not a reason to stop supervising. Back off briefly and retry
-            // rather than terminating the hub on a hiccup. (wohl#5)
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                continue;
-            }
-            Err(e) => {
-                eprintln!("[wohl-hub] stdin error: {}", e);
-                break;
+    // A contact sensor reports edges only, so the stream is silent exactly
+    // when the periodic duties matter most (a door left open). Ticks must
+    // come from the hub's own clock, not from packet arrival: a reader
+    // thread feeds packets over a channel and the loop times out into a
+    // tick when none arrive (wohl#161).
+    let (tx, rx) = std::sync::mpsc::sync_channel::<[u8; sensor_wire::PACKET_SIZE]>(64);
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; sensor_wire::PACKET_SIZE];
+        loop {
+            match stdin.read_exact(&mut buf) {
+                Ok(()) => {
+                    if tx.send(buf).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                // EAGAIN (WouldBlock) / EINTR (Interrupted) on a pipe are
+                // transient, not a reason to stop supervising. Back off
+                // briefly and retry rather than terminating the hub on a
+                // hiccup. (wohl#5)
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => {
+                    eprintln!("[wohl-hub] stdin error: {}", e);
+                    break;
+                }
             }
         }
+    });
 
-        let pkt = match sensor_wire::decode_packet(&buf) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("[wohl-hub] ccsds decode error: {:?}", e);
-                continue;
-            }
-        };
+    let tick_every = std::time::Duration::from_millis(u64::from(tick_rate_ms.max(1)));
+    let mut next_tick = std::time::Instant::now() + tick_every;
 
-        let Some(event) = packet_to_event(&pkt, now_seconds()) else {
-            continue;
-        };
+    loop {
+        let timeout = next_tick.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(timeout) {
+            Ok(buf) => match sensor_wire::decode_packet(&buf) {
+                Ok(pkt) => {
+                    if let Some(event) = packet_to_event(&pkt, now_seconds()) {
+                        emit_alerts(&hub.process_event(event));
+                    }
+                }
+                Err(e) => eprintln!("[wohl-hub] ccsds decode error: {:?}", e),
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // stdin closed: drain nothing further, stop as before.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
 
-        let alerts = hub.process_event(event);
-        for alert in &alerts {
-            match serde_json::to_string(alert) {
-                Ok(json) => println!("{}", json),
-                Err(e) => eprintln!("[wohl-hub] serialize error: {}", e),
-            }
+        while std::time::Instant::now() >= next_tick {
+            emit_alerts(&hub.process_event(SensorEvent::Tick {
+                time: now_seconds(),
+            }));
+            next_tick += tick_every;
+        }
+    }
+}
+
+fn emit_alerts(alerts: &[AlertOutput]) {
+    for alert in alerts {
+        match serde_json::to_string(alert) {
+            Ok(json) => println!("{}", json),
+            Err(e) => eprintln!("[wohl-hub] serialize error: {}", e),
         }
     }
 }
@@ -981,7 +1023,12 @@ fn main() {
     }
 
     if input_mode_is_ccsds() {
-        run_ccsds_mode(&mut hub);
+        let tick_rate_ms = config
+            .scheduler
+            .as_ref()
+            .and_then(|s| s.tick_rate_ms)
+            .unwrap_or(1000);
+        run_ccsds_mode(&mut hub, tick_rate_ms);
     } else {
         run_json_mode(&mut hub);
     }
