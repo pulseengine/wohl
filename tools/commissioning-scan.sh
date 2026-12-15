@@ -13,14 +13,17 @@
 #       strings; present iff the test Basic Information is linked
 #     - the ASCII digits of the CSA test passcode — present iff it is
 #       hardcoded anywhere (ours is owner-provisioned at runtime)
-#     - its 4-byte LE u32 encoding — present iff a compiled-in
-#       BasicCommData carries it
 #
 # Blind spots (named per claim-verification): the DAC/PAI/CD bytes are
 # NOT scanned — the test-DAC exception (crates/wohl-matter-bridge/src/
 # dev_att.rs) deliberately ships them until a certification chain
-# exists. A passcode obfuscated at compile time would pass the binary
-# scan; the source scan and review are the layers against that.
+# exists. A compiled-in binary (non-ASCII) passcode constant is NOT
+# scanned: a bare 4-byte little-endian probe fires on unreferenced
+# rs-matter const data that an unstripped Linux debug link carries,
+# and on chance 4-byte matches (~5% per 200 MB), so that case is
+# covered by the source scan and the test-module unlink instead. A
+# passcode obfuscated at compile time would pass the binary scan; the
+# source scan and review are the layers against that.
 #
 # Usage:
 #   tools/commissioning-scan.sh [binary ...]     # scan sources + binaries
@@ -43,12 +46,6 @@ scan_binary() {
       red "$bin contains test marker '$s'"
     fi
   done
-  # 4-byte little-endian u32 of the test passcode.
-  local le_hex
-  le_hex=$(printf '%08x' "$PASSCODE" | sed -E 's/(..)(..)(..)(..)/\4\3\2\1/')
-  if xxd -p "$bin" | tr -d '\n' | grep -q -- "$le_hex"; then
-    red "$bin contains the test passcode as LE32 bytes"
-  fi
 }
 
 scan_sources() {
@@ -95,13 +92,8 @@ self_test() {
   plant "xxACMExx"
   plant "xxMyTestxx"
   plant "pin=${PASSCODE};"
-  # LE32 bytes of the passcode, embedded in noise.
-  local le_hex esc
-  le_hex=$(printf '%08x' "$PASSCODE" | sed -E 's/(..)(..)(..)(..)/\4\3\2\1/')
-  esc=$(echo "$le_hex" | sed -E 's/(..)/\\x\1/g')
-  plant "noise${esc}noise"
 
-  echo "SELF-TEST OK: clean green, 4 planted markers each red"
+  echo "SELF-TEST OK: clean green, 3 planted markers each red"
 }
 
 if [ "${1:-}" = "--self-test" ]; then
