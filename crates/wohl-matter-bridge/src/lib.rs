@@ -36,6 +36,10 @@ pub mod types;
 #[cfg(feature = "rs-matter-backend")]
 pub mod commissioning;
 #[cfg(feature = "rs-matter-backend")]
+pub mod dev_att;
+#[cfg(feature = "rs-matter-backend")]
+pub mod provisioning;
+#[cfg(feature = "rs-matter-backend")]
 pub mod rs_matter;
 
 pub use cluster::{MatterAttribute, MatterCluster, MatterClusterMapping, matter_cluster_for};

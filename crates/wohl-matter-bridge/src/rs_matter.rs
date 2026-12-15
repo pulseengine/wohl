@@ -164,9 +164,12 @@ impl RsMatterBridge {
     /// set, so a commissioned controller sees only the root
     /// endpoint (Basic Information, General Commissioning,
     /// Operational Credentials).
+    /// `Ok(None)` when no per-device commissioning credentials are
+    /// provisioned (see [`crate::provisioning`]): the Matter lane
+    /// fails closed instead of starting on test credentials.
     pub fn start_commissioning(
         &self,
-    ) -> std::io::Result<std::thread::JoinHandle<Result<(), rs_matter::error::Error>>> {
+    ) -> std::io::Result<Option<std::thread::JoinHandle<Result<(), rs_matter::error::Error>>>> {
         crate::commissioning::start(self.config.state_dir.clone(), Arc::clone(&self.cache))
     }
 }
