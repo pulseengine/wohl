@@ -8,22 +8,22 @@
 #       test module (test passcode, test identity) back in
 #     - the literal CSA test passcode (2020 2021 digits, spelled here
 #       split so this file never trips its own gate)
-#   binary scan (each binary argument):
+#   binary scan (each binary argument; the binary is stripped into a
+#   scratch copy first when `strip` exists, so the probes see what
+#   ships, not what a debug link's symbol/debug sections carry):
 #     - ASCII "ACME" and "MyTest" — rs-matter's TEST_DEV_DET identity
 #       strings; present iff the test Basic Information is linked
 #     - the ASCII digits of the CSA test passcode — present iff it is
 #       hardcoded anywhere (ours is owner-provisioned at runtime)
+#     - its 4-byte LE u32 encoding — present iff a compiled-in
+#       BasicCommData carries it
 #
 # Blind spots (named per claim-verification): the DAC/PAI/CD bytes are
 # NOT scanned — the test-DAC exception (crates/wohl-matter-bridge/src/
 # dev_att.rs) deliberately ships them until a certification chain
-# exists. A compiled-in binary (non-ASCII) passcode constant is NOT
-# scanned: a bare 4-byte little-endian probe fires on unreferenced
-# rs-matter const data that an unstripped Linux debug link carries,
-# and on chance 4-byte matches (~5% per 200 MB), so that case is
-# covered by the source scan and the test-module unlink instead. A
-# passcode obfuscated at compile time would pass the binary scan; the
-# source scan and review are the layers against that.
+# exists. The LE32 probe has a chance-match floor (~5% per 200 MB of
+# scanned bytes). A passcode obfuscated at compile time would pass the
+# binary scan; the source scan and review are the layers against that.
 #
 # Usage:
 #   tools/commissioning-scan.sh [binary ...]     # scan sources + binaries
@@ -41,11 +41,29 @@ red() { echo "SCAN-RED: $1"; fail=1; }
 scan_binary() {
   local bin="$1"
   [ -f "$bin" ] || { red "$bin: not a file"; return; }
+  # Scan a stripped scratch copy: symbol and debug sections are not
+  # shipped semantics. strip failing (not an object file) falls back
+  # to the raw bytes, so the self-test's planted text files still scan.
+  local subject="$bin"
+  local scratch=""
+  if command -v strip >/dev/null; then
+    scratch=$(mktemp "${TMPDIR:-/tmp}/commissioning-scan-bin.XXXXXX")
+    if cp "$bin" "$scratch" && strip "$scratch" 2>/dev/null; then
+      subject="$scratch"
+    fi
+  fi
   for s in "ACME" "MyTest" "$PASSCODE"; do
-    if grep -q -a -F -- "$s" "$bin"; then
+    if grep -q -a -F -- "$s" "$subject"; then
       red "$bin contains test marker '$s'"
     fi
   done
+  # 4-byte little-endian u32 of the test passcode.
+  local le_hex
+  le_hex=$(printf '%08x' "$PASSCODE" | sed -E 's/(..)(..)(..)(..)/\4\3\2\1/')
+  if xxd -p "$subject" | tr -d '\n' | grep -q -- "$le_hex"; then
+    red "$bin contains the test passcode as LE32 bytes (stripped copy)"
+  fi
+  [ -n "$scratch" ] && rm -f "$scratch"
 }
 
 scan_sources() {
@@ -92,8 +110,14 @@ self_test() {
   plant "xxACMExx"
   plant "xxMyTestxx"
   plant "pin=${PASSCODE};"
+  # LE32 bytes of the passcode, embedded in noise. strip refuses the
+  # plain file, so the raw-bytes fallback is what detects it.
+  local le_hex esc
+  le_hex=$(printf '%08x' "$PASSCODE" | sed -E 's/(..)(..)(..)(..)/\4\3\2\1/')
+  esc=$(echo "$le_hex" | sed -E 's/(..)/\\x\1/g')
+  plant "noise${esc}noise"
 
-  echo "SELF-TEST OK: clean green, 3 planted markers each red"
+  echo "SELF-TEST OK: clean green, 4 planted markers each red"
 }
 
 if [ "${1:-}" = "--self-test" ]; then
