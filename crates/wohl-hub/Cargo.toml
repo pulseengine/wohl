@@ -36,5 +36,9 @@ serde_json = "1"
 # rev is the commit the v0.44.0 tag points at (deny.toml: git deps pin by rev).
 rivet-yaml = { git = "https://github.com/pulseengine/rivet", rev = "a3fa50e64a7af3a1a2529cfa0cbccef87c3b22f5" }
 
+[dev-dependencies]
+# the ccsds_tick integration test encodes wire packets itself
+relay-ccsds.workspace = true
+
 [lints]
 workspace = true
