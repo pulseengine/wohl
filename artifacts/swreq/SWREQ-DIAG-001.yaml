@@ -1,0 +1,46 @@
+artifacts:
+  - id: SWREQ-DIAG-001
+    type: sw-req
+    title: "DIAG-P01: silent refusals count, fail-open fallbacks are detected"
+    status: draft
+    description: >
+      The hub software shall expose its safety mechanisms at runtime:
+
+      Counters: every silent refusal — a rejected registration, a
+      reading for an unknown id, an alert dropped at a per-reading cap,
+      a skipped undecodable or unsupported packet — shall increment a
+      per-site counter readable at runtime, so "no faults" and "faults
+      discarded unseen" are distinguishable.
+
+      Fault memory: every detection mechanism's firing shall be
+      recorded with mechanism, time and triggering value, in a store
+      that survives a restart.
+
+      Latent-fault detectors: each fail-open fallback shall raise a
+      runtime-observable signal about the fallback itself: the alert
+      dispatcher when its dedup table is full and recording stops; the
+      presence lane when it targets its default rather than a
+      commanded state; the OTA caller when persisted rollback-window
+      state is missing at boot; the hub when a required periodic check
+      (health, door timeouts, dispatcher expiry) has no tick source in
+      the configured input mode.
+
+      Injection: the faults named in the detailed design shall be
+      injectable through an interface gated on a per-use owner
+      approval, compiled out of certification builds; a release gate
+      proves its absence from shipped binaries with a planted control.
+    tags: [diagnostics, latent-fault, counters, fault-memory, draft]
+    fields:
+      req-type: safety
+      priority: should
+      verification-criteria: >
+        Per slice when implemented: unit tests drive each named silent
+        refusal and assert its counter moved; a restart test replays
+        the fault memory; each latent-fault detector has a planted test
+        that creates the fallback condition and asserts the signal; the
+        certification-build gate has a planted red (a build with the
+        injection interface must fail the release scan). Draft stage:
+        the detailed design enumerates every site with code evidence.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-010
