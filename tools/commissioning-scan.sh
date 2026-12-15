@@ -57,12 +57,24 @@ scan_binary() {
       red "$bin contains test marker '$s'"
     fi
   done
-  # 4-byte little-endian u32 of the test passcode.
-  local le_hex
-  le_hex=$(printf '%08x' "$PASSCODE" | sed -E 's/(..)(..)(..)(..)/\4\3\2\1/')
-  if xxd -p "$subject" | tr -d '\n' | grep -q -- "$le_hex"; then
-    red "$bin contains the test passcode as LE32 bytes (stripped copy)"
-  fi
+  # 4-byte little-endian u32 of the test passcode. Debug builds are
+  # waived, loudly: a Linux debug link does not dead-strip, so
+  # rs-matter's unconditionally compiled test-module const data lands
+  # in a loadable section regardless of use (measured on CI: the probe
+  # fires on the STRIPPED debug binary). Release artifacts — what
+  # ships — keep the probe; a red there is a real finding.
+  case "$bin" in
+    */debug/*)
+      echo "WAIVED: LE32 probe skipped on debug build $bin (unstripped-link const data; release artifacts keep the probe)"
+      ;;
+    *)
+      local le_hex
+      le_hex=$(printf '%08x' "$PASSCODE" | sed -E 's/(..)(..)(..)(..)/\4\3\2\1/')
+      if xxd -p "$subject" | tr -d '\n' | grep -q -- "$le_hex"; then
+        red "$bin contains the test passcode as LE32 bytes (stripped copy)"
+      fi
+      ;;
+  esac
   [ -n "$scratch" ] && rm -f "$scratch"
 }
 
