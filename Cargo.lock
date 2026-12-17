@@ -2562,6 +2562,7 @@ dependencies = [
  "wohl-alert",
  "wohl-door",
  "wohl-leak",
+ "wohl-lease",
  "wohl-matter-bridge",
  "wohl-power",
  "wohl-temp",

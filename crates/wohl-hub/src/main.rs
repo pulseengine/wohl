@@ -67,6 +67,11 @@ struct ContactConfigFile {
     max_open_sec: Option<u32>,
     night_start: Option<u8>,
     night_end: Option<u8>,
+    /// Evidence-freshness lease for this contact (SWREQ-DIAG-002):
+    /// when set, a `sensor_stale` alert fires once the contact has sent
+    /// no good-quality reading for this many seconds. Opt-in; absent
+    /// means no staleness monitoring for the contact.
+    staleness_lease_sec: Option<u64>,
 }
 
 #[allow(
@@ -191,6 +196,19 @@ struct WohlHub {
     // Optional Matter bridge — populated when --matter / WOHL_MATTER is set.
     // When None (the default), wohl-hub behaves identically to 0.1.0.
     matter_bridge: Option<Box<dyn MatterBridge>>,
+
+    // Leased monitors (SWREQ-DIAG-002): per-contact evidence-freshness
+    // leases. Anchored at the first tick, not at configure time, so an
+    // epoch-seconds clock does not expire every lease at boot.
+    lease: wohl_lease::engine::LeaseTable,
+    leases_anchored: bool,
+    // Monotone lease clock: max of every time the lease path has seen.
+    // now_seconds() is wall time, and a backward NTP step would read as
+    // age 0 (fresh) and rejuvenate a dead sensor; clamping freezes
+    // staleness accrual for the span of the step instead (fail toward
+    // the fallback, never away from it). Wall time still stamps alerts
+    // and duty math.
+    lease_clock: u64,
 }
 
 impl WohlHub {
@@ -212,6 +230,9 @@ impl WohlHub {
             last_tick: 0,
             tick_counter: 0,
             matter_bridge: None,
+            lease: wohl_lease::engine::LeaseTable::new(),
+            leases_anchored: false,
+            lease_clock: 0,
         };
 
         hub.configure(config);
@@ -348,6 +369,17 @@ impl WohlHub {
             self.alert
                 .subscribe(contact.zone, ALERT_DOOR_OPEN_TOO_LONG, 1);
             self.alert.subscribe(contact.zone, ALERT_DOOR_NIGHT, 1);
+
+            // Leased monitor for the contact (SWREQ-DIAG-002), opt-in.
+            // The anchor is re-based onto the first tick's clock.
+            if let Some(lease_sec) = contact.staleness_lease_sec
+                && !self.lease.register(contact.id, lease_sec, 0)
+            {
+                eprintln!(
+                    "[wohl-hub] lease table refused contact {} (full or duplicate)",
+                    contact.id
+                );
+            }
         }
 
         // Register health monitors for each app
@@ -395,6 +427,19 @@ impl WohlHub {
         let config_bytes = b"wohl-hub-config-v1";
         let config_crc = relay_cs::engine::crc32_compute(config_bytes);
         self.checksummer.register_region(1, config_crc);
+    }
+
+    /// Credit lease evidence for a sensor event. Called by the input
+    /// loops rather than `process_event`, so the CCSDS loop can withhold
+    /// credit for packets whose quality byte is not GOOD — a sensor that
+    /// keeps sending STALE/ERROR-quality packets is still a stale sensor
+    /// (first consumer of the quality byte, Refs #162). The hub stamps
+    /// the event time itself in CCSDS mode, so t == now here.
+    fn credit_lease_evidence(&mut self, event: &SensorEvent) {
+        if let SensorEvent::Contact { id, time, .. } = event {
+            self.lease_clock = self.lease_clock.max(*time);
+            self.lease.evidence(*id, *time, self.lease_clock);
+        }
     }
 
     fn try_dispatch(&mut self, zone_id: u32, alert_type: u8, time: u64) -> bool {
@@ -668,6 +713,43 @@ impl WohlHub {
                     }
                 }
 
+                // Leased monitors (SWREQ-DIAG-002). Anchor every lease
+                // at the first tick's clock, then evaluate: each
+                // fallback RISING edge emits one sensor_stale alert, so
+                // a contact that recovers and goes stale again alerts
+                // per episode. The fallback stays active until good
+                // evidence returns; the latch survives until an
+                // authorized clear (none is wired yet — the WIT
+                // status/clear surface is a later slice, so until then
+                // a restart is the only clear).
+                self.lease_clock = self.lease_clock.max(time);
+                let lease_now = self.lease_clock;
+                if !self.leases_anchored {
+                    let mut i = 0usize;
+                    while let Some(m) = self.lease.monitor_at(i).copied() {
+                        self.lease.evidence(m.obligation_id, lease_now, lease_now);
+                        i += 1;
+                    }
+                    self.leases_anchored = true;
+                }
+                let fallback_rising = self.lease.tick(lease_now);
+                let mut i = 0usize;
+                while let Some(m) = self.lease.monitor_at(i) {
+                    if fallback_rising & (1 << i) != 0 {
+                        alerts.push(AlertOutput {
+                            alert: "sensor_stale".to_string(),
+                            zone: None,
+                            circuit: None,
+                            contact: Some(m.obligation_id),
+                            value: None,
+                            threshold: Some(m.lease_sec as i64),
+                            duration: None,
+                            time,
+                        });
+                    }
+                    i += 1;
+                }
+
                 // Clear expired dedup entries periodically
                 self.alert.clear_expired(time);
             }
@@ -809,6 +891,7 @@ fn default_config() -> HubConfig {
             max_open_sec: Some(300),
             night_start: Some(22),
             night_end: Some(6),
+            staleness_lease_sec: None,
         }],
         alerts: Some(AlertConfig {
             rate_limit_per_minute: Some(10),
@@ -925,6 +1008,12 @@ fn run_ccsds_mode(hub: &mut WohlHub, tick_rate_ms: u32) {
             Ok(buf) => match sensor_wire::decode_packet(&buf) {
                 Ok(pkt) => {
                     if let Some(event) = packet_to_event(&pkt, now_seconds()) {
+                        // Only a GOOD-quality packet counts as lease
+                        // evidence: STALE/ERROR traffic does not prove
+                        // the sensor alive (Refs #162).
+                        if pkt.quality == sensor_wire::QUALITY_GOOD {
+                            hub.credit_lease_evidence(&event);
+                        }
                         emit_alerts(&hub.process_event(event));
                     }
                 }
@@ -979,6 +1068,8 @@ fn run_json_mode(hub: &mut WohlHub) {
             }
         };
 
+        // JSON mode has no quality byte: every event is lease evidence.
+        hub.credit_lease_evidence(&event);
         let alerts = hub.process_event(event);
         for alert in &alerts {
             match serde_json::to_string(alert) {
@@ -1372,6 +1463,94 @@ alerts:
         assert!(
             alerts2.is_empty(),
             "second freeze within cooldown should be deduped"
+        );
+    }
+
+    // rivet: verifies SWREQ-DIAG-002
+    #[test]
+    fn test_sensor_stale_lease_lifecycle() {
+        let mut config = default_config();
+        config.contacts[0].staleness_lease_sec = Some(60);
+        let mut hub = WohlHub::new(&config);
+
+        // First tick anchors the lease at an epoch-like clock: no
+        // instant stale at boot despite registration at t=0.
+        let t0 = 1_700_000_000u64;
+        let boot: Vec<_> = hub
+            .process_event(SensorEvent::Tick { time: t0 })
+            .into_iter()
+            .filter(|a| a.alert == "sensor_stale")
+            .collect();
+        assert!(
+            boot.is_empty(),
+            "lease must anchor at first tick, not expire"
+        );
+
+        // Within the lease: still fresh.
+        let fresh = hub.process_event(SensorEvent::Tick { time: t0 + 60 });
+        assert!(!fresh.iter().any(|a| a.alert == "sensor_stale"));
+
+        // One past the lease with no evidence: exactly one sensor_stale.
+        let stale = hub.process_event(SensorEvent::Tick { time: t0 + 61 });
+        let hits: Vec<_> = stale.iter().filter(|a| a.alert == "sensor_stale").collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].contact, Some(1));
+        assert_eq!(hits[0].threshold, Some(60));
+
+        // The latch: later ticks do not re-emit, but the fallback stays
+        // active and the obligation is still held.
+        let again = hub.process_event(SensorEvent::Tick { time: t0 + 120 });
+        assert!(!again.iter().any(|a| a.alert == "sensor_stale"));
+        let m = hub.lease.get(1).unwrap();
+        assert!(m.fallback_active && m.fault_latched);
+
+        // Evidence returns: fallback deactivates, latch survives, and an
+        // authority-less clear is refused.
+        hub.credit_lease_evidence(&SensorEvent::Contact {
+            id: 1,
+            open: false,
+            time: t0 + 130,
+        });
+        hub.process_event(SensorEvent::Tick { time: t0 + 131 });
+        let m = hub.lease.get(1).unwrap();
+        assert!(!m.fallback_active && m.fault_latched);
+        assert_eq!(
+            hub.lease.clear(1, t0 + 131, false),
+            wohl_lease::engine::ClearResult::RefusedNoAuthority
+        );
+
+        // Second episode: the contact goes stale again — the standing
+        // latch must not suppress the new episode's alert.
+        let second = hub.process_event(SensorEvent::Tick { time: t0 + 200 });
+        let hits: Vec<_> = second
+            .iter()
+            .filter(|a| a.alert == "sensor_stale")
+            .collect();
+        assert_eq!(hits.len(), 1, "second staleness episode must alert");
+        assert_eq!(hits[0].contact, Some(1));
+    }
+
+    // rivet: verifies SWREQ-DIAG-002
+    #[test]
+    fn test_backward_clock_step_does_not_revive_stale_sensor() {
+        let mut config = default_config();
+        config.contacts[0].staleness_lease_sec = Some(60);
+        let mut hub = WohlHub::new(&config);
+
+        let t0 = 1_700_000_000u64;
+        hub.process_event(SensorEvent::Tick { time: t0 }); // anchor
+        let stale = hub.process_event(SensorEvent::Tick { time: t0 + 61 });
+        assert!(stale.iter().any(|a| a.alert == "sensor_stale"));
+
+        // Wall clock steps back an hour (NTP). Without the monotone
+        // lease clock this tick would read age 0 and deactivate the
+        // fallback, reviving a dead sensor.
+        let back = hub.process_event(SensorEvent::Tick { time: t0 - 3600 });
+        assert!(!back.iter().any(|a| a.alert == "sensor_stale"));
+        let m = hub.lease.get(1).unwrap();
+        assert!(
+            m.fallback_active,
+            "a backward clock step must not deactivate an active fallback"
         );
     }
 

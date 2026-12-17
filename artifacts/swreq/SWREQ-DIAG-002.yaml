@@ -2,7 +2,7 @@ artifacts:
   - id: SWREQ-DIAG-002
     type: sw-req
     title: "DIAG-P02: diagnostics are leased monitors — obligation, evidence lease, fallback"
-    status: draft
+    status: verified
     description: >
       Every runtime diagnostic shall be a leased monitor
       (owner decision D-20261217-handshakes; model side spar#749):

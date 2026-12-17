@@ -160,6 +160,28 @@ artifacts:
         expiry silently never run. Detector until the Tick source
         lands: the hub refuses --ccsds without an internal tick, or
         counts checks-performed and exposes zero as a fault.
+        (Closed: the internal tick source landed with wohl#163.)
+
+      ── 4. LEASED MONITORS (D-20261217-handshakes) ──
+
+      The fail-open set above is lease-shaped, and the first slice
+      lands it that way (SWREQ-DIAG-002, crates/wohl-lease): a
+      verified LeaseTable where each monitor carries an obligation, an
+      evidence-freshness lease and a fallback; stale or missing
+      evidence activates the fallback and latches the fault; clearing
+      needs authority plus fresh evidence; there is no deregister.
+      First wiring: per-contact staleness leases in the hub
+      (staleness_lease_sec, opt-in), evidence credited only for
+      GOOD-quality CCSDS packets (the quality byte's first consumer —
+      partial wohl#162), fallback = one sensor_stale alert per latch,
+      evaluated on the wohl#163 internal tick. Negative controls: a
+      planted silent sensor and a planted ERROR-quality-only sensor,
+      both process-level. Not yet wired as leases: dispatcher
+      table-full, presence default-to-present, OTA persistence loss,
+      Matter cache expiry (the cache still serves a stale value as
+      current; the sensor_stale alert now names the condition), and a
+      runtime clear/status surface (WIT slice; until then restart is
+      the only clear).
     tags: [diagnostics, fault-injection, latent-fault, inventory, draft]
     fields:
       unit: "cross-cutting: crates/wohl-*/plain/src/engine.rs, crates/wohl-hub, crates/wohl-matter-bridge, deploy/systemd"
@@ -177,3 +199,5 @@ artifacts:
         target: SWARCH-WOHL-006
       - type: satisfies
         target: SWREQ-DIAG-001
+      - type: satisfies
+        target: SWREQ-DIAG-002
