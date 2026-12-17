@@ -1,0 +1,51 @@
+artifacts:
+  - id: SWREQ-DIAG-002
+    type: sw-req
+    title: "DIAG-P02: diagnostics are leased monitors — obligation, evidence lease, fallback"
+    status: draft
+    description: >
+      Every runtime diagnostic shall be a leased monitor
+      (owner decision D-20261217-handshakes; model side spar#749):
+
+      Obligation: each monitor names one obligation. An obligation,
+      once registered, shall never be dropped: the monitor table has
+      no deregister operation.
+
+      Lease: each monitor carries an evidence-freshness lease. The
+      lease is anchored at registration; evidence refreshes it
+      monotonically (older evidence never extends a lease), and
+      evidence dated after the clock is clamped to the clock (a
+      future-dated timestamp shall not hold a lease fresh through
+      real silence).
+
+      Fallback: when a monitor's evidence age exceeds its lease —
+      stale evidence and never-arrived evidence alike — the fallback
+      shall activate and the fault shall latch. Fresh evidence
+      deactivates the fallback at the next evaluation but never
+      unlatches the fault.
+
+      Clearing: unlatching a fault shall require authority AND
+      evidence that is fresh at the time of clearing. A clear without
+      authority, or with stale evidence, shall be refused and leave
+      the latch set.
+    tags: [diagnostics, leased-monitor, latent-fault, handshake, draft]
+    fields:
+      req-type: safety
+      priority: should
+      verification-criteria: >
+        Kani BMC harnesses LEASE-P01..P06 on the lease engine prove
+        coverage (stale implies fallback active after every tick),
+        no-silent-clear (no authority or stale evidence leaves the
+        latch), evidence monotonicity, latch persistence across
+        refresh, obligation permanence, and the future-evidence
+        clamp. A model-based proptest
+        replays random operation sequences against a reference model.
+        Wiring slice: a planted stale sensor as the negative control —
+        a sensor that stops sending while ticks continue must activate
+        its fallback, keep the obligation, and refuse an
+        authority-less clear.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-010
+      - type: refines
+        target: SWREQ-DIAG-001
