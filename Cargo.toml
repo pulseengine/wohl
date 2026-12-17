@@ -7,6 +7,7 @@ members = [
     "crates/wohl-door",
     "crates/wohl-power",
     "crates/wohl-alert",
+    "crates/wohl-lease",
     "crates/wohl-hub",
     "crates/wohl-integration",
     "crates/wohl-fw-door-bench",
