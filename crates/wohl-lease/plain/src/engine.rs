@@ -156,6 +156,16 @@ impl LeaseTable {
         self.find(obligation_id).map(|i| &self.monitors[i])
     }
 
+    /// Read a monitor by slot index (0..count). Slot order is
+    /// registration order and matches the bit positions `tick` returns.
+    pub fn monitor_at(&self, slot: usize) -> Option<&Monitor> {
+        if slot < self.count as usize {
+            Some(&self.monitors[slot])
+        } else {
+            None
+        }
+    }
+
     /// Record evidence for an obligation. `t` is the evidence's own
     /// timestamp; `now` is the caller's clock (the hub tick clock).
     /// Evidence dated in the future is clamped to `now`: a sensor that
@@ -295,10 +305,19 @@ mod kani_proofs {
             kani::cover!(lo + 1 == t_target, "G01 gt witness span one");
         }
         // P07's inline maps: complete for the bounded episode sets.
+        // The equivalence target is the old assumes' JOINT set (lease
+        // AND episode time together): lease values excluded by the
+        // generator admit no episode time, so the joint set loses
+        // nothing. The exclusion-boundary cover below makes an
+        // over-excluding mutant go red, not only a span shrink.
         const Q: u64 = u64::MAX / 4;
         let lw: u64 = kani::any();
         if lw < Q - 1 {
             assert_eq!(lw % (Q - 1), lw);
+            kani::cover!(
+                lw == Q - 2,
+                "G01 episode lease at exclusion boundary (largest lease with an episode time)"
+            );
             let t1w: u64 = kani::any();
             if t1w > lw && t1w <= Q - 1 {
                 assert_eq!(lw + 1 + ((t1w - lw - 1) % (Q - 1 - lw)), t1w);

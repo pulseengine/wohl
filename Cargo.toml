@@ -40,5 +40,6 @@ wohl-air = { path = "crates/wohl-air" }
 wohl-door = { path = "crates/wohl-door" }
 wohl-power = { path = "crates/wohl-power" }
 wohl-alert = { path = "crates/wohl-alert" }
+wohl-lease = { path = "crates/wohl-lease" }
 wohl-matter-bridge = { path = "crates/wohl-matter-bridge" }
 proptest = "1"
