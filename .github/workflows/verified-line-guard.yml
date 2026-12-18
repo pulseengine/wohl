@@ -38,7 +38,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          # --no-renames: a moved file is listed under both paths, not only
+          # the new one. -z: paths come out raw, not quoted/escaped, so the
+          # pattern below sees non-ASCII names as written in the tree.
+          # tools/test-verified-line-guard.sh pins both behaviours.
+          changed="$(git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" | tr '\0' '\n')"
           verified="$(printf '%s\n' "$changed" \
             | grep -E '^crates/wohl-(leak|temp|air|door|power|alert|ota)/plain/|^proofs/verus/' || true)"
           if [ -z "$verified" ]; then
@@ -53,3 +57,11 @@ jobs:
           fi
           echo "::error::This PR changes the verified core (a wohl-*/plain engine or proofs/verus) without the 'verified-line-change' label. A maintainer must review the verified-line change and apply the label."
           exit 1
+
+  self-test:
+    name: Guard self-test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Guarded-move regression test
+        run: sh tools/test-verified-line-guard.sh
