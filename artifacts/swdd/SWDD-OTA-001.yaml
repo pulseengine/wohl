@@ -1,0 +1,63 @@
+artifacts:
+  - id: SWDD-OTA-001
+    type: sw-detail-design
+    title: Hub OTA manager design — admission order, floor persistence, A/B ownership
+    status: draft
+    description: >
+      Design for the hub-side OTA manager that will drive the verified core
+      in crates/wohl-ota (the spar OTAManager thread in wohl_firmware.aadl).
+      Not yet implemented; the engine it drives is uncalled code until this
+      lands.
+
+      ── 1. ADMISSION ORDER (manifest-first, SWREQ-OTA-005) ──
+      Two stages. Stage 1, on manifest receipt and before any image bytes
+      move: parse, check signature algorithm, verify the signature over the
+      signed header, check hardware target, check the version against the
+      anti-rollback floor, refuse while a swap is unconfirmed. Stage 2, after
+      transfer: image digest against the manifest, then Ready. The
+      engine-side checks and their Kani refusal harnesses land with
+      wohl#157 and are not on main yet; the manager must not fetch ahead of
+      stage 1.
+
+      ── 2. FLOOR AND SWAP-STATE PERSISTENCE (SWREQ-OTA-004) ──
+      The engine (as of wohl#157) keeps min_version and the
+      unconfirmed-swap tuple caller-persisted. The manager persists both
+      under /var/lib/wohl/ota/ (the hub service's only writable state
+      path), writes them through a rename-into-place with fsync, feeds them
+      into the engine constructor at start, and on boot compares the
+      persisted floor against the running image's version. Missing,
+      unreadable, or regressed state fails closed: OTA admission is refused
+      and a diagnostic raised until the state is recovered by an
+      authenticated owner action, or the manager runs with a floor no lower
+      than the running image's version. First provisioning initializes the
+      floor from the running image's version. The floor file's readability
+      and monotonicity register as a leased-monitor obligation
+      (SWREQ-DIAG-002): persistence loss raises the lease fallback rather
+      than passing silently.
+
+      ── 3. A/B OWNERSHIP ──
+      For node firmware the promote/rollback decision executes inside the
+      node bootloader (gale-boot, A/B slots per wohl_firmware.aadl
+      NodeBootloader); the node persists its own on-device floor. The hub
+      manager's floor covers hub-side admission only, so a wiped node cannot
+      be downgraded by replaying an old, once-valid manifest through the hub.
+
+      ── 4. TARGET CLASSES ──
+      The manifest's hardware-target field generalizes to a target class. A
+      swappable runtime component (wasm, hosted by the shared runtime) is a
+      future target class under the same two-stage admission; load-time
+      component verification and runtime limits are deferred by owner
+      decision 2026-12-18 and the runtime import allow-list is a seam owned
+      by gale with wohl as a consumer.
+    tags: [ota, detailed-design, admission, persistence]
+    fields:
+      unit: crates/wohl-ota/plain/src/engine.rs
+    links:
+      - type: refines
+        target: SWARCH-WOHL-003
+      - type: satisfies
+        target: SWREQ-OTA-004
+      - type: satisfies
+        target: SWREQ-OTA-005
+      - type: constrained-by
+        target: SWREQ-DIAG-002
