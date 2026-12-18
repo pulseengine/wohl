@@ -1,0 +1,40 @@
+artifacts:
+  - id: SWREQ-OTA-005
+    type: sw-req
+    title: "Manifest-first admission: refuse before image bytes move"
+    status: draft
+    description: >
+      The hub-side OTA manager shall evaluate every manifest-only refusal
+      condition (unknown signature algorithm, signature mismatch over the
+      signed header, wrong hardware target, version at or below the
+      anti-rollback floor, pending unconfirmed swap) before fetching or
+      streaming any image bytes to a node. Image transfer begins only for a
+      manifest that passed all manifest-stage checks; the image digest check
+      remains a second stage after transfer, before Ready. Rationale: the
+      engine-side checks (algorithm id, signed header, hardware target,
+      version floor, unconfirmed-swap refusal) land with wohl#157 and are
+      not on main yet; this requirement fixes the caller shape so the
+      future delivery slice (CFDP streaming,
+      spar OTAManager) inherits it, bounding bandwidth spent on refusable
+      updates and keeping the pre-transfer attack surface to the manifest
+      parser. The admission rule applies per target class; a swappable
+      runtime component is a target class alongside firmware images when a
+      component update path lands. Owner decision 2026-12-18 (adoption of
+      persisted floor and manifest-first admission; runtime limits deferred).
+    tags: [ota, admission, manifest, delivery]
+    fields:
+      req-type: safety
+      priority: must
+      verification-criteria: >
+        Unit test on the OTA manager: a manifest failing each manifest-stage
+        check produces a refusal with zero image bytes requested (byte
+        counter and transport both untouched). Integration: a stale-version
+        manifest on the bench link produces no file-data transfer. Engine
+        check order is gated by the Kani refusal harnesses that land with
+        wohl#157; they do not exist on main yet, so this requirement stays
+        draft until they merge.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-008
+      - type: refines
+        target: SWREQ-OTA-001

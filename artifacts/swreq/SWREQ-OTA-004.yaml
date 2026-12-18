@@ -1,0 +1,49 @@
+artifacts:
+  - id: SWREQ-OTA-004
+    type: sw-req
+    title: "Anti-rollback floor and unconfirmed-swap state survive restarts"
+    status: draft
+    description: >
+      The hub-side OTA caller shall persist the anti-rollback version floor
+      and the unconfirmed-swap tuple across process restarts and reboots, in
+      durable storage under /var/lib/wohl, and shall feed both into the OTA
+      engine's constructor on every start. On boot, the caller shall compare
+      the persisted floor against the running image's version. When the
+      persisted floor or swap state is missing, unreadable, or lower than
+      the running image's version, the caller shall fail closed: refuse all
+      OTA admission and raise a diagnostic until the state is recovered by
+      an authenticated owner action, or operate with a floor no lower than
+      the running image's version. First provisioning (no state file has
+      ever existed) is a distinct path that initializes the floor to the
+      running image's version rather than a refusal. The
+      readability and monotonicity of the persisted floor shall be registered
+      as a leased-monitor obligation (SWREQ-DIAG-002 semantics), so loss of
+      persistence raises the fallback instead of passing silently. Rationale:
+      the engine keeps the floor caller-persisted by design; without this
+      requirement a lost floor silently re-admits stale images (a fail-open
+      path). An update path whose promote/rollback
+      decision lives in the node bootloader (gale-boot A/B) persists its own
+      floor on-device; this requirement covers the hub-side caller state.
+      Owner decision 2026-12-18 (adoption of persisted floor and
+      manifest-first admission; runtime limits deferred).
+    tags: [ota, anti-rollback, persistence, leased-monitor]
+    fields:
+      req-type: safety
+      priority: must
+      verification-criteria: >
+        Integration test: start the hub, confirm a swap raising the floor,
+        restart the process, assert the floor survives and a stale manifest
+        is refused. Negative control: remove the persisted floor file before
+        restart and assert the boot-time diagnostic and the leased-monitor
+        fallback fire AND that a stale manifest is still refused (fail
+        closed, not merely logged). Engine-side floor semantics are gated by
+        the Kani version-floor harnesses that land with wohl#157; they do
+        not exist on main yet, so this requirement stays draft until they
+        merge.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-008
+      - type: refines
+        target: SWREQ-OTA-001
+      - type: constrained-by
+        target: SWREQ-DIAG-002
