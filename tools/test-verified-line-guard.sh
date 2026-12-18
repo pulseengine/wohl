@@ -97,4 +97,58 @@ else
   exit 1
 fi
 
-echo "PASS: both guard listing behaviours hold"
+# --- Case 3: guarded file with a line break in its name -------------------
+# -z output is raw, so the name arrives split across lines; the fragment that
+# carries the guarded prefix must still match the pattern (the guarded
+# directory names are fixed path components, so the prefix is never split).
+nl_file="crates/wohl-air/plain/src/a
+b.rs"
+mkdir -p crates/wohl-air/plain/src
+printf '// x\n' > "$nl_file"
+git add -A && ci base3
+BASE_SHA="$(git rev-parse HEAD)"
+printf '// y\n' >> "$nl_file"
+git add -A && ci edit3
+HEAD_SHA="$(git rev-parse HEAD)"
+export BASE_SHA HEAD_SHA
+
+# Control: with path quoting and newline output, the name comes out escaped
+# in one quoted line and the pattern misses it. If git ever stops quoting,
+# the fixture lost its subject.
+if git -c core.quotePath=true diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" \
+  | grep -qE "$pattern"; then
+  echo "FAIL (control 3): path quoting no longer hides the line-break name;"
+  echo "the fixture does not exercise the line-break case."
+  exit 1
+fi
+if eval "$diff_cmd" | grep -qE "$pattern"; then
+  echo "PASS case 3: guarded file with a line break in its name is recognised"
+else
+  echo "FAIL case 3: the workflow's pipeline does not recognise a guarded"
+  echo "file whose name contains a line break. Listing was:"
+  eval "$diff_cmd" | sed 's/^/  /'
+  exit 1
+fi
+
+# --- Case 4: printed names carry no runner-significant sequences ----------
+# The guard prints matching names to the log. The print pipeline (read from
+# the workflow, not copied) must reduce names to a safe character set: no
+# "::" and no "##[" may survive anywhere in a printed line, and every line
+# gets the display indent.
+print_cmd="$(grep -o "LC_ALL=C sed '[^']*'" "$workflow")"
+[ -n "$print_cmd" ] || { echo "FAIL: no LC_ALL=C sed print pipeline found in $workflow"; exit 1; }
+crafted="$(printf '%s\n' 'crates/wohl-leak/plain/src/x##[command]y.rs' '::stop-commands::z' 'a
+::error::b')"
+printed="$(printf '%s\n' "$crafted" | eval "$print_cmd")"
+if printf '%s\n' "$printed" | grep -q '##\['; then
+  echo "FAIL case 4: '##[' survives the print pipeline:"; printf '%s\n' "$printed"; exit 1
+fi
+if printf '%s\n' "$printed" | grep -q '::'; then
+  echo "FAIL case 4: '::' survives the print pipeline:"; printf '%s\n' "$printed"; exit 1
+fi
+if printf '%s\n' "$printed" | grep -qv '^  '; then
+  echo "FAIL case 4: a printed line lacks the display indent:"; printf '%s\n' "$printed"; exit 1
+fi
+echo "PASS case 4: printed names carry no runner-significant sequences"
+
+echo "PASS: all guard listing behaviours hold"

@@ -50,7 +50,11 @@ jobs:
             exit 0
           fi
           echo "This PR touches the verified line:"
-          printf '%s\n' "$verified" | sed 's/^/  /'
+          # Display-only escaping: -z output is raw, so a crafted file name
+          # could put runner-significant sequences into the log. Reduce each
+          # printed line to a safe character whitelist before the display
+          # indent; matching above uses the raw names.
+          printf '%s\n' "$verified" | LC_ALL=C sed 's|[^A-Za-z0-9._/ -]|?|g; s|^|  |'
           if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qx 'verified-line-change'; then
             echo "Label 'verified-line-change' present — allowed."
             exit 0
