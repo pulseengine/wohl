@@ -48,6 +48,7 @@ jobs:
   lint:
     name: fmt + clippy
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,6 +121,7 @@ jobs:
     # fail (see deny.toml comment and #8 follow-ups).
     name: cargo-deny (supply-chain)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,6 +232,7 @@ jobs:
   test:
     name: cargo test (workspace, incl. proptest)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -274,6 +277,7 @@ jobs:
     # When a new Kani-verified crate lands, add it here.
     name: "Kani: ${{ matrix.crate }}"
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -331,6 +335,7 @@ jobs:
   fuzz-smoke:
     name: cargo-fuzz smoke (60s/target)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -370,6 +375,7 @@ jobs:
   rivet-validate:
     name: rivet validate (ASPICE artifacts)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -410,6 +416,7 @@ jobs:
   verus:
     name: Verus (bazel test //proofs/verus)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -473,6 +480,7 @@ jobs:
     # wasm32-wasip2 toolchain, closing that gap (issue #14).
     name: Bazel build (//:all — exercises WASM component glue)
     runs-on: ubuntu-24.04
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -661,6 +669,7 @@ jobs:
     # Separate job; depends on bazel-build for the artifact.
     name: sigil attestation (sign composed component)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     needs: bazel-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -717,6 +726,7 @@ jobs:
     # always tests the script wohl ships, never a drifted copy.
     name: plant proof pack (evidence bundle)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -788,6 +798,7 @@ jobs:
     # job prints diagnostics and is expected to iterate.
     name: Matter interop (chip-tool commissions the hub)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -955,6 +966,7 @@ jobs:
     # real scan's green means anything.
     name: Commissioning material scan (sources)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Self-test (planted red), then scan the sources
@@ -977,6 +989,7 @@ jobs:
     # ruleset is the owner's step.
     name: Trust-escape ledger (assumes may only shrink)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1039,6 +1052,7 @@ jobs:
     # cross workflows, so it stays its own required context.
     name: Proof gate (ledger + Verus + Kani)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     if: always()
     needs: [trust-escape-ledger, verus, kani]
     steps:
@@ -1063,6 +1077,7 @@ jobs:
   script-portability:
     name: Script portability (shellcheck + Python 3.9 floor)
     runs-on: ubuntu-24.04  # setup-python has no 3.9 build for 26.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
