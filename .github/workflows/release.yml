@@ -38,7 +38,7 @@ env:
   # Pinned rules_wasm_component for the Bazel wasm build (build-wasm job).
   # Copy of tools/deps/sibling-pins.env (the canonical pin source); the
   # Script portability job fails if this copy diverges. Bump there first.
-  RULES_WASM_COMPONENT_REF: 8fc6c9de4e512fa8d0c3dbe8026d34141c0d2d2b
+  RULES_WASM_COMPONENT_REF: 1077cb17e46ff0e9b2b96a8e437d6a247f3ec241  # rules_wasm_component#803: wasmtime 51.0.2
   # Evidence-bundle producer pins (SWREQ-REL-001).
   # Copy of tools/deps/sibling-pins.env (the canonical pin source); the
   # Script portability job fails if this copy diverges. Bump there first.
@@ -59,6 +59,7 @@ jobs:
   build-binaries:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -152,6 +153,7 @@ jobs:
   build-wasm:
     name: Build composed Matter wasm
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,6 +208,7 @@ jobs:
   evidence-bundle:
     name: Assemble evidence bundle
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     needs: build-wasm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,6 +352,7 @@ jobs:
     name: Create GitHub Release
     needs: [build-binaries, build-wasm, evidence-bundle]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       # Keyless signing + provenance need an OIDC token; release-asset
       # upload needs contents: write; build provenance attestation

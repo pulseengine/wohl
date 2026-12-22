@@ -26,6 +26,7 @@ jobs:
   guard:
     name: Verified-line guard
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +39,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          # --no-renames: a moved file is listed under both paths, not only
+          # the new one. -z: paths come out raw, not quoted/escaped, so the
+          # pattern below sees non-ASCII names as written in the tree.
+          # tools/test-verified-line-guard.sh pins both behaviours.
+          changed="$(git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" | tr '\0' '\n')"
           verified="$(printf '%s\n' "$changed" \
             | grep -E '^crates/wohl-(leak|temp|air|door|power|alert|ota)/plain/|^proofs/verus/' || true)"
           if [ -z "$verified" ]; then
@@ -46,10 +51,23 @@ jobs:
             exit 0
           fi
           echo "This PR touches the verified line:"
-          printf '%s\n' "$verified" | sed 's/^/  /'
+          # Display-only escaping: -z output is raw, so a crafted file name
+          # could put runner-significant sequences into the log. Reduce each
+          # printed line to a safe character whitelist before the display
+          # indent; matching above uses the raw names.
+          printf '%s\n' "$verified" | LC_ALL=C sed 's|[^A-Za-z0-9._/ -]|?|g; s|^|  |'
           if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qx 'verified-line-change'; then
             echo "Label 'verified-line-change' present — allowed."
             exit 0
           fi
           echo "::error::This PR changes the verified core (a wohl-*/plain engine or proofs/verus) without the 'verified-line-change' label. A maintainer must review the verified-line change and apply the label."
           exit 1
+
+  self-test:
+    name: Guard self-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Guarded-move regression test
+        run: sh tools/test-verified-line-guard.sh

@@ -1,11 +1,14 @@
 name: Scry Robustness Gate
 
-# Sound abstract interpretation over the Matter verified-core seam wasm
-# (wohl#50, Track C3) — the DO-333 leg of the verification chain. Builds
-# scry-viz from source (the `check` mode over-approximates the reachable
-# behaviour and asserts a structurally well-formed result), then runs it on the
-# fixture core module. Red on any malformed result or analyzer crash. Mirrors
-# the witness-gate / sigil-attest build-tool-from-source pattern.
+# Robustness gate on the Matter verified-core seam wasm (wohl#50, Track C3):
+# builds scry-viz from source and runs its `check` mode on the fixture core
+# module, red on a malformed analysis result or an analyzer crash. Green means
+# the analyzer completes with a structurally well-formed result on a real
+# rustc-emitted module, and nothing beyond that. Mirrors the witness-gate /
+# sigil-attest build-tool-from-source pattern.
+#
+# The job name below is pinned in the main ruleset's required checks; renaming
+# it is a separate owner step.
 
 on:
   pull_request:
@@ -28,6 +31,7 @@ jobs:
   scry:
     name: Scry sound-AI (Matter seam)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
