@@ -3,7 +3,7 @@ artifacts:
     type: sw-req
     title: "Evidence bundle as a release invariant, outsider-checkable"
     status: draft
-    release: "v0.8.0"
+    release: v0.9.0
     description: >
       Objective O2 (one-command evidence bundle), hardening the shipped
       SWREQ-REL-001 bundle from a once-achieved milestone into an
