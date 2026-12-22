@@ -29,7 +29,10 @@ artifacts:
       unreadable, or regressed state fails closed: OTA admission is refused
       and a diagnostic raised until the state is recovered by an
       authenticated owner action, or the manager runs with a floor no lower
-      than the running image's version. First provisioning initializes the
+      than the running image's version. Between swap and confirm the floor
+      is below the running version by design; the manager recognises that
+      window from the persisted swap state and keeps the floor as it is
+      (SWREQ-OTA-004). First provisioning initializes the
       floor from the running image's version. The floor file's readability
       and monotonicity register as a leased-monitor obligation
       (SWREQ-DIAG-002): persistence loss raises the lease fallback rather

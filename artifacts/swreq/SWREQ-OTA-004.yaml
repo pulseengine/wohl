@@ -13,7 +13,14 @@ artifacts:
       the running image's version, the caller shall fail closed: refuse all
       OTA admission and raise a diagnostic until the state is recovered by
       an authenticated owner action, or operate with a floor no lower than
-      the running image's version. First provisioning (no state file has
+      the running image's version. Exception for the time between swap and
+      confirm: a floor lower than the running image's version is the normal
+      state when the persisted swap state names the slot that is not
+      running as the previous slot, and its promoted version equals the
+      running image's version and is above the floor. In that case the
+      caller shall keep the floor as persisted, shall not raise it to the
+      running image's version, and shall leave confirm and rollback
+      available. First provisioning (no state file has
       ever existed) is a distinct path that initializes the floor to the
       running image's version rather than a refusal. The
       readability and monotonicity of the persisted floor shall be registered
@@ -37,7 +44,11 @@ artifacts:
         is refused. Negative control: remove the persisted floor file before
         restart and assert the boot-time diagnostic and the leased-monitor
         fallback fire AND that a stale manifest is still refused (fail
-        closed, not merely logged). Engine-side floor semantics are gated by
+        closed, not merely logged). Confirm-window case: restart between
+        swap and confirm and assert that no diagnostic is raised, the floor
+        is unchanged, and both confirm and rollback still work. Control for
+        the exception: the same restart with the swap state removed fails
+        closed. Engine-side floor semantics are gated by
         the Kani version-floor harnesses that land with wohl#157; they do
         not exist on main yet, so this requirement stays draft until they
         merge.
