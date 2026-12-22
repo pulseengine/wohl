@@ -41,6 +41,7 @@ artifacts:
       documented exception until a certification chain exists; pairing
       security rests on the per-device passcode and the owner-opened
       window, never on the attestation chain.
+    release: v0.8.0
     tags: [matter, bridge, commissioning, security, fail-closed]
     fields:
       req-type: safety

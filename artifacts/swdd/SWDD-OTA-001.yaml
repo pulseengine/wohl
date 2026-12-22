@@ -49,6 +49,7 @@ artifacts:
       component verification and runtime limits are deferred by owner
       decision 2026-12-18 and the runtime import allow-list is a seam owned
       by gale with wohl as a consumer.
+    release: v0.9.0
     tags: [ota, detailed-design, admission, persistence]
     fields:
       unit: crates/wohl-ota/plain/src/engine.rs
