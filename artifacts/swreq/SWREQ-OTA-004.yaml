@@ -20,7 +20,8 @@ artifacts:
       running image's version and is above the floor. In that case the
       caller shall keep the floor as persisted, shall not raise it to the
       running image's version, and shall leave confirm and rollback
-      available. First provisioning (no state file has
+      available. The exception ends when the limit on the time between
+      swap and confirm is reached. First provisioning (no state file has
       ever existed) is a distinct path that initializes the floor to the
       running image's version rather than a refusal. The
       readability and monotonicity of the persisted floor shall be registered
