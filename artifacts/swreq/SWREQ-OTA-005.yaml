@@ -21,6 +21,7 @@ artifacts:
       runtime component is a target class alongside firmware images when a
       component update path lands. Owner decision 2026-12-18 (adoption of
       persisted floor and manifest-first admission; runtime limits deferred).
+    release: v0.9.0
     tags: [ota, admission, manifest, delivery]
     fields:
       req-type: safety

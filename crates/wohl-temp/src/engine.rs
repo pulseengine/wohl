@@ -3,7 +3,8 @@
 //! Monitors temperature readings per zone. Detects freeze risk,
 //! overheating, and rapid changes (drops/rises).
 //!
-//! Properties verified (Verus SMT/Z3):
+//! Properties annotated for Verus. No Verus run covers this file; Kani checks the
+//! plain version (plain/src/engine.rs):
 //!   TEMP-P01: Invariant — zone_count bounded by MAX_ZONES
 //!   TEMP-P02: Bounded output — alert_count <= MAX_ALERTS_PER_READING
 //!   TEMP-P03: Freeze detection correct — alert iff value <= freeze_threshold

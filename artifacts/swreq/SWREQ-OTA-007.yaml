@@ -1,0 +1,40 @@
+artifacts:
+  - id: SWREQ-OTA-007
+    type: sw-req
+    title: "The time between swap and confirm is limited"
+    status: draft
+    release: v0.9.0
+    description: >
+      An update that has been swapped in but not confirmed shall not stay
+      in that state without limit. The limit is reached at the fourth start
+      without a confirm, that is after 3 starts of the unconfirmed image,
+      or after 24 hours of uptime without a confirm, whichever comes first.
+      The start count shall be stored durably before the unconfirmed image
+      is started, so that an image that fails at once is counted. When the
+      limit is reached, the device shall roll back to the previous slot and
+      report it. If the image in the previous slot fails its digest check,
+      the device shall not switch: it stays on the running image, refuses
+      OTA admission and reports. The hub shall not offer a rolled-back
+      version to the same device again without an owner action, because the
+      version floor does not refuse it. Both numbers are proposals. The
+      start count and the rollback at start belong to the node bootloader
+      and need its agreement; which bootloader is still open. Rationale: without a limit, a
+      device that never confirms keeps a floor below its running version,
+      and the confirm-window exception of the floor check hides it.
+    tags: [ota, anti-rollback, confirm-window, rollback]
+    fields:
+      req-type: safety
+      priority: must
+      verification-criteria: >
+        Three starts without confirm followed by a fourth start roll back
+        and report; a confirm during the third start keeps the new image; a
+        reset between storing the count and starting the image never yields
+        more than 3 starts of the image; uptime of 24 hours without confirm
+        rolls back; a damaged previous slot is not activated; the hub does
+        not offer the rolled-back version again. No caller exists yet, so
+        this requirement stays draft.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-008
+      - type: refines
+        target: SWREQ-OTA-004

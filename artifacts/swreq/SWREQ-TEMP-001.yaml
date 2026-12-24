@@ -9,7 +9,7 @@ artifacts:
       300 alerts, 301 does not), the TemperatureMonitor shall emit a
       critical freeze alert for that zone. The threshold is configurable
       per zone at registration and defaults to 300.
-    tags: [temperature, freeze, safety, verus]
+    tags: [temperature, freeze, safety]
     fields:
       req-type: safety
       priority: must

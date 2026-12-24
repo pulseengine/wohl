@@ -3,7 +3,8 @@
 //! SAFETY-CRITICAL: catching a burst pipe 5 minutes earlier
 //! saves €10,000+ in water damage.
 //!
-//! Properties verified (Verus SMT/Z3):
+//! Properties annotated for Verus. No Verus run covers this file; Kani checks the
+//! plain version (plain/src/engine.rs):
 //!   LEAK-P01: Detection is immediate — no persistence delay for water
 //!   LEAK-P02: Alert severity is always EMERGENCY for water detection
 //!   LEAK-P03: State tracks per-zone: wet zones are remembered until cleared

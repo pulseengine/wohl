@@ -11,7 +11,7 @@ artifacts:
       evicts a tracked zone; the hub shall still raise an alert for a
       wet == true event on an unregistered zone, from the event itself
       rather than from zone state.
-    tags: [water-leak, bounded, no-alloc, verus]
+    tags: [water-leak, bounded, no-alloc]
     fields:
       req-type: safety
       priority: must

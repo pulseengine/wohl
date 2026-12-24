@@ -28,6 +28,7 @@ artifacts:
       evidence that is fresh at the time of clearing. A clear without
       authority, or with stale evidence, shall be refused and leave
       the latch set.
+    release: v0.8.0
     tags: [diagnostics, leased-monitor, latent-fault, handshake, draft]
     fields:
       req-type: safety

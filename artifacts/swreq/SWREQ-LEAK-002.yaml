@@ -14,7 +14,7 @@ artifacts:
       wet == false event for a dry zone reports AlreadyDry and emits
       nothing; one for an untracked zone reports Unknown and emits
       nothing.
-    tags: [water-leak, state-management, verus]
+    tags: [water-leak, state-management]
     fields:
       req-type: functional
       priority: must

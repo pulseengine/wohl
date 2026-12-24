@@ -24,14 +24,18 @@ artifacts:
            - Return Some(Alert { severity: Info, zone, title: "Leak cleared" })
         3. Otherwise: Return None
 
-      Verus properties verified:
-        LEAK-P01: wet==true always produces alert (SWREQ-LEAK-001)
-        LEAK-P02: wet-then-dry leaves Dry state (SWREQ-LEAK-002)
-        LEAK-P03: zone count bounded at 32 (SWREQ-LEAK-003)
-        LEAK-P04: no arithmetic overflow in zone map operations
-        LEAK-P05: state machine transitions are exhaustive
-        LEAK-P06: critical severity is always used for wet detection
-    tags: [water-leak, state-machine, verus, detailed-design]
+      Kani BMC harnesses in the unit (crates/wohl-leak/plain/src/engine.rs):
+        verify_zone_count_bounded: never more than 32 zones
+        verify_wet_always_detects: a wet event of a registered zone is a new
+          leak or a known one, for any zone and time
+        verify_dry_clear_requires_wet: a zone that was never wet is not cleared
+          (one zone, one time)
+        verify_no_panic: one event with any inputs
+      Not proved: wet followed by dry leaves the zone dry (tests and a
+      proptest cover it), and the severity, which the hub sets.
+      No Verus proof of this unit is run, though an earlier version of this
+      text said so.
+    tags: [water-leak, state-machine, kani, detailed-design]
     fields:
       unit: src/leak/core.rs
       function: "LeakDetector::process"

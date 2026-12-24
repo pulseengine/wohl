@@ -3,7 +3,8 @@
 //! SAFETY-CRITICAL: detecting power anomalies prevents electrical fires,
 //! identifies faulty appliances, and reduces energy waste.
 //!
-//! Properties verified (Verus SMT/Z3):
+//! Properties annotated for Verus. No Verus run covers this file; Kani checks the
+//! plain version (plain/src/engine.rs):
 //!   POWER-P01: Over-consumption detected when watts exceed max_watts
 //!   POWER-P02: Spike detected when absolute difference exceeds spike_threshold
 //!   POWER-P03: Circuit count bounded by MAX_CIRCUITS

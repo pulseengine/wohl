@@ -8,7 +8,11 @@ artifacts:
       relay-lc (verified) and handles spike detection (rate-of-change)
       as domain-specific logic. Fixed-size arrays (MAX_CIRCUITS=16).
       
-      Verus properties: POWER-P01 through POWER-P04.
+      Kani BMC harnesses in the unit (crates/wohl-power/plain/src/engine.rs):
+        verify_alert_count_bounded, verify_overconsumption_via_relay_lc,
+        verify_no_panic
+      Not proved: the spike detection (tests cover it). No Verus proof of
+      this unit is run, though an earlier version of this text said so.
     tags: [power, threshold, detailed-design]
     fields:
       unit: crates/wohl-power/src/engine.rs

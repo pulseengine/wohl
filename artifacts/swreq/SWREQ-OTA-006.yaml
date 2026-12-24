@@ -1,0 +1,33 @@
+artifacts:
+  - id: SWREQ-OTA-006
+    type: sw-req
+    title: "Image digest is computed over bytes read back from flash"
+    status: draft
+    release: v0.9.0
+    description: >
+      The image digest that the OTA caller passes to the engine's verify
+      step shall be computed over the bytes read back from the standby slot
+      after the last write to that slot has completed, over exactly the
+      size the manifest declares. A digest computed over the received
+      bytes, or over a RAM copy of them, shall not be used for this step.
+      The read shall reach the flash array, not a cache or write buffer
+      that still holds the received data. Nothing shall write to the slot
+      between the read-back and the swap. Rationale: the engine compares
+      digests and never sees flash, so it cannot tell a correct image from
+      one that was damaged while it was being programmed.
+    tags: [ota, integrity, flash, digest]
+    fields:
+      req-type: safety
+      priority: must
+      verification-criteria: >
+        Test on the OTA caller with a flash model that flips one bit during
+        programming: verify refuses with BadImageDigest and the running
+        slot does not change. Negative control: the same fault with a
+        digest over the received bytes is accepted, which shows that the
+        fault is present and that only the read-back catches it. No OTA
+        caller exists yet, so this requirement stays draft.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-008
+      - type: refines
+        target: SWREQ-OTA-001

@@ -3,7 +3,8 @@
 //! Monitors CO2, PM2.5, and VOC levels per zone. Issues alerts
 //! when thresholds are exceeded.
 //!
-//! Properties verified (Verus SMT/Z3):
+//! Properties annotated for Verus. No Verus run covers this file; Kani checks the
+//! plain version (plain/src/engine.rs):
 //!   AIR-P01: Invariant — zone_count bounded by MAX_ZONES
 //!   AIR-P02: Bounded output — alert_count <= MAX_ALERTS_PER_READING
 //!   AIR-P03: Threshold correctness — warning iff value >= warn threshold

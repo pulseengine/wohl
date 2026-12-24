@@ -12,7 +12,7 @@ artifacts:
       re-alerting while a leak persists is the dispatcher's repeat path,
       not a new leak. No debounce, no delay. The end-to-end bound is the parent
       system requirement's 5 seconds.
-    tags: [water-leak, safety, critical, verus]
+    tags: [water-leak, safety, critical]
     fields:
       req-type: safety
       priority: must
