@@ -1,0 +1,30 @@
+# Witness MC/DC harness for the wohl-lease engine (SWREQ-DIAG-002).
+#
+# Standalone (own [workspace]); NOT a wohl workspace member. It links the
+# shipped engine source unchanged (path dependency) into one core module.
+[package]
+name = "wohl-lease-mcdc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wohl-lease = { path = ".." }
+
+# debug = true is REQUIRED: witness groups branches into decisions by DWARF
+# lines. opt-level = 0 because only then every condition of the engine's source
+# is a branch of its own: from opt-level 1 on, rustc 1.100 turns some of them
+# (`!fallback_active` in `tick`, `t > now` in `evidence`) into a `select`
+# without a branch, which witness cannot see, and unrolls the loop in `find`.
+[profile.release]
+debug = true
+strip = false
+opt-level = 0
+codegen-units = 1
+lto = false
+panic = "abort"

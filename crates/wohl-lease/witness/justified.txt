@@ -1,0 +1,40 @@
+# Conditions of the wohl-lease engine that witness does not show, one by one.
+# check-mcdc.sh compares this list exactly and checks the word after gap/dead
+# against the truth table; form and words are explained there.
+#
+# 1. Index checks (13). rustc adds "index < 16" to every `self.monitors[i]`.
+#    It cannot fail: `count` starts at 0, only `register` raises it, by 1, and
+#    only while it is below MAX_MONITORS (16), and every index used is below
+#    `count`. Failing would be a panic; no input can reach it.
+#    How we know: READ in the source, not proved. One unit test
+#    (register_refuses_zero_duplicate_full) fills all 16 places and sees the
+#    next sensor refused. The Kani proofs of the engine use at most 3 sensors,
+#    so they say nothing about the limit of 16.
+engine.rs:126 c3 gap constant | index check of monitors[count] on line 132: count < 16 was tested on line 127
+engine.rs:145 c1 gap constant | index check of monitors[i] on line 146: i < count <= 16 by the loop condition
+engine.rs:162 c1 gap constant | index check of monitors[slot] on line 163: slot < count <= 16 was tested on line 162
+engine.rs:178 c2 gap constant | index check of monitors[i] on line 181: i comes from find, so i < count <= 16
+engine.rs:178 c4 gap constant | index check of monitors[i] on line 182: i comes from find, so i < count <= 16
+engine.rs:201 c1 gap constant | index check of monitors[i] on line 202: i < count <= 16 by the loop condition
+engine.rs:201 c3 gap constant | index check of monitors[i] on line 203: i < count <= 16 by the loop condition
+engine.rs:201 c5 gap constant | index check of monitors[i] on line 206: i < count <= 16 by the loop condition
+engine.rs:201 c7 gap constant | index check of monitors[i] on line 208: i < count <= 16 by the loop condition
+engine.rs:219 c2 gap constant | index check of monitors[i] on line 225: i comes from find, so i < count <= 16
+engine.rs:219 c4 gap constant | index check of monitors[i] on line 228: i comes from find, so i < count <= 16
+engine.rs:231 c0 gap constant | index check of monitors[i] on line 231: i comes from find, so i < count <= 16
+engine.rs:231 c1 gap constant | index check of monitors[i] on line 232: i comes from find, so i < count <= 16
+#
+# 2. One value tested twice (2). `tick` tests `stale` on line 203 and again on
+#    line 207. witness puts both into one group (it joins branches at most 10
+#    lines apart), where neither can change without the other. Both values of
+#    it are run, and the vectors fail when either test is planted wrong.
+engine.rs:201 c2 gap same-as-c6 | `stale` on line 203 is the same variable as on line 207, one cannot change alone
+engine.rs:201 c6 gap same-as-c2 | `stale` on line 207 is the same variable as on line 203, one cannot change alone
+#
+# 3. No effect on the return value (2). witness takes the return value of the
+#    function as the outcome; `evidence` returns true for every known
+#    obligation, and these two conditions change only the time that is stored.
+#    witness cannot show that. The vectors do: the `tick` calls after them
+#    expect results that are wrong when either condition is planted wrong.
+engine.rs:178 c1 gap both-values | `t > now` on line 180 changes only the stored time, evidence returns true either way
+engine.rs:178 c3 gap both-values | `t > last_evidence` on line 181 changes only the stored time, evidence returns true either way

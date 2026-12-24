@@ -1,49 +1,36 @@
 #!/usr/bin/env bash
-# Witness MC/DC gate for the Matter verified-core seam fixture (wohl#50, Track C2).
+# Entry point of the witness MC/DC gate (CI and the release call this path).
 #
-# Builds the fixture core module (wasm32-unknown-unknown), then instrument -> run
-# -> report via `witness`, and FAILS on any unresolved MC/DC gap row. The seam
-# decision is a flat `buffered || incoming` OR, which rustc lowers branchlessly
-# at opt-level=1, so witness recovers 0 multi-condition decisions today (the
-# documented honest finding — see README.md). This gate is therefore a
-# NO-REGRESSION guard: it stays green until the seam gains a rich (nested,
-# non-mergeable) decision with an uncovered condition, at which point a gap row
-# appears and the gate goes red.
+# 1. The Matter seam fixture in this folder: NOTHING MEASURED. rustc lowers its
+#    one decision (`buffered || incoming`) without a branch, so witness finds 0
+#    decisions. That is no MC/DC evidence and is not presented as any: its
+#    output goes to stderr, never into the report. The step is red when witness
+#    does find something, because then this text is wrong and a person must look.
+# 2. The wohl-lease engine: the measured program. Its report on stdout is what
+#    the gate and the release evidence bundle require.
 #
 # Usage:  WITNESS=/path/to/witness  crates/wohl-matter-core/witness/run-witness.sh
 set -euo pipefail
 
-WITNESS="${WITNESS:?set WITNESS to the witness binary}"
+export WITNESS="${WITNESS:?set WITNESS to the witness binary}"
 cd "$(dirname "$0")"
 
-cargo build --release --target wasm32-unknown-unknown
+seam() {
+    local td w work n
+    cargo build --release --target wasm32-unknown-unknown
+    td="$(cargo metadata --format-version 1 --no-deps | jq -er .target_directory)"
+    w="$td/wasm32-unknown-unknown/release/wohl_matter_seam_mcdc.wasm"
+    test -f "$w" || { echo "::error::seam wasm not built at $w"; return 1; }
+    work="$(mktemp -d "${TMPDIR:-/tmp}/run-witness.XXXXXX")"
+    # The manifest of `instrument` is enough: no decision there, none to run.
+    # (From v0.46.5 a run that measured nothing exits 1.)
+    "$WITNESS" instrument "$w" -o "$work/i.wasm" || { rm -rf "$work"; return 1; }
+    n="$(jq -er '.decisions | length' "$work/i.wasm.witness.json")" || { rm -rf "$work"; return 1; }
+    rm -rf "$work"
+    [ "$n" -eq 0 ] || { echo "::error::witness now finds $n decision(s) in the Matter seam: it is no longer 'nothing measured', update this script and the README"; return 1; }
+    echo "Matter seam: NOTHING MEASURED (witness finds 0 decisions). This is not evidence."
+}
+seam >&2
 
-# Find the built wasm wherever cargo put it (robust to a redirected target dir).
-TD="$(cargo metadata --format-version 1 \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-W="$TD/wasm32-unknown-unknown/release/wohl_matter_seam_mcdc.wasm"
-test -f "$W" || { echo "::error::fixture wasm not built at $W"; exit 1; }
-
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-"$WITNESS" instrument "$W" -o "$WORK/i.wasm"
-"$WITNESS" run "$WORK/i.wasm" \
-    --invoke-with-args 'available:0' \
-    --invoke-with-args 'available:1' \
-    --invoke-with-args 'available:2' \
-    -o "$WORK/r.json"
-REPORT="$("$WITNESS" report --input "$WORK/r.json" --format mcdc)"
-echo "$REPORT"
-
-# Report line shape: "... conditions: N proved, G gap, D dead" (one line per
-# decision; none when 0 decisions are recovered). Gate on the SUM of all gap
-# counts — head -1 would let a clean first decision mask gaps in a later one.
-GAP="$(printf '%s\n' "$REPORT" | grep -oE '[0-9]+ gap' | grep -oE '[0-9]+' | { total=0; while read -r n; do total=$((total + n)); done; echo "$total"; })"
-# Machine-readable contract line. The evidence bundle's verify.sh gates on
-# exactly this line (SWREQ-REL-001) — one parse of witness's wording, here,
-# instead of a second copy of the regex that drifts on a WITNESS_REF bump.
-echo "gap-total: $GAP"
-if [ "$GAP" -ne 0 ]; then
-    echo "::error::witness reports $GAP unresolved MC/DC gap row(s) on the Matter seam"
-    exit 1
-fi
-echo "PASS: 0 MC/DC gap rows on the Matter seam (flat OR — 0 recoverable decisions, MC/DC == branch coverage)"
+echo "not-measured: Matter seam (witness finds 0 decisions there; no MC/DC statement about it)"
+exec ../../wohl-lease/witness/run-witness.sh

@@ -53,7 +53,7 @@ for f in "$COVERAGE" "$TRACE" "$WITNESS_REPORT" "$SIGNED_WASM" "$PUBKEY" "$TOOLI
 done
 
 NAME="wohl-${VERSION}-evidence"
-STAGE="$(mktemp -d)"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/wohl-evidence.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 ROOT="$STAGE/$NAME"
 mkdir -p "$ROOT/trace" "$ROOT/witness" "$ROOT/attestation" "$OUT"
@@ -73,7 +73,8 @@ cat > "$ROOT/verify.sh" <<'VERIFY_EOF'
 #
 # Checks, in order; any failure exits non-zero:
 #   1. every file matches MANIFEST.sha256
-#   2. the witness MC/DC report shows 0 gap rows
+#   2. the witness MC/DC report is the one of the wohl-lease engine, measured at
+#      least one decision, and justifies every condition it could not show
 #   3. the rivet trace files are present and well-formed
 #   4. the attestation signature over the composed component verifies
 #      (REQUIRES a verifier binary: sigil or wsc on PATH, or $SIGIL)
@@ -97,15 +98,34 @@ else
 fi
 echo "OK: all files match MANIFEST.sha256"
 
-# 2. witness MC/DC gap rows. run-witness.sh (the producer) emits the
-# machine-readable 'gap-total: N' line — the single parse of witness's
-# report wording. Every such line must be exactly 0.
-grep -E '^gap-total: [0-9]+$' witness/mcdc-report.txt >/dev/null \
-    || fail "witness/mcdc-report.txt has no 'gap-total: N' line — not a run-witness.sh report"
-if grep -E '^gap-total:' witness/mcdc-report.txt | grep -vE '^gap-total: 0$' >/dev/null; then
-    fail "witness reports unresolved MC/DC gap row(s): $(grep -E '^gap-total:' witness/mcdc-report.txt | tr '\n' ' ')"
-fi
-echo "OK: witness MC/DC report shows 0 gap rows"
+# 2. witness MC/DC report. check-mcdc.sh of crates/wohl-lease/witness (the
+# producer) emits these machine-readable lines, each exactly once. It must be
+# the report of the lease engine: the Matter seam measures nothing and is no
+# evidence. Every condition witness could not show must be named in the report
+# with its reason; one that is only counted is a failure.
+REPORT=witness/mcdc-report.txt
+value() { # the number on the one line '$1: N'
+    local v
+    v="$(sed -n "s/^$1: \([0-9][0-9]*\)\$/\1/p" "$REPORT")"
+    case "$v" in ''|*[!0-9]*) fail "$REPORT has no single '$1: N' line, so it does not say what was measured" ;; esac
+    echo "$v"
+}
+[ "$(grep '^measured-program:' "$REPORT")" = "measured-program: wohl-lease" ] \
+    || fail "$REPORT is not the witness report of the wohl-lease engine"
+DECISIONS="$(value decisions-total)"
+CONDITIONS="$(value conditions-total)"
+SHOWN="$(value conditions-shown)"
+GAPS="$(value gap-total)"
+DEAD="$(value dead-total)"
+# 0 gaps over 0 decisions is no evidence: something must have been measured.
+[ "$DECISIONS" -gt 0 ] || fail "witness measured 0 decisions: the report is no MC/DC evidence"
+[ "$SHOWN" -gt 0 ] || fail "witness showed 0 conditions: the report is no MC/DC evidence"
+[ $((SHOWN + GAPS + DEAD)) -eq "$CONDITIONS" ] || fail "the condition counts in $REPORT do not add up"
+NAMED="$(grep -cE '^not-shown: engine\.rs:[0-9]+ c[0-9]+ (gap|dead) [a-z0-9-]+ \| .{20,}$' "$REPORT" || true)"
+[ "$NAMED" -eq $((GAPS + DEAD)) ] \
+    || fail "witness reports $GAPS gap(s) and $DEAD condition(s) never evaluated, but $NAMED are justified in $REPORT"
+grep -E '^PASS: ' "$REPORT" >/dev/null || fail "$REPORT has no PASS line: the gate that made it was red"
+echo "OK: witness MC/DC report on wohl-lease: $DECISIONS decision group(s), $SHOWN of $CONDITIONS conditions shown, $NAMED not shown and each one justified"
 
 # 3. trace files
 [ -s trace/trace-export.yaml ] || fail "trace/trace-export.yaml missing or empty"
@@ -127,7 +147,7 @@ if [ -z "$VERIFIER" ]; then
         if command -v "$c" >/dev/null 2>&1; then VERIFIER="$c"; break; fi
     done
 fi
-[ -n "$VERIFIER" ] || fail "no signature verifier found: install wsc (cargo install wsc-cli, or a github.com/pulseengine/sigil release asset) or set \$SIGIL"
+[ -n "$VERIFIER" ] || fail "no signature verifier found: install wsc from a release on https://github.com/pulseengine/sigil/releases or set \$SIGIL"
 # Two gates, both required: the verifier must exit 0 AND print the success
 # phrase. The exit code is the primary contract (wsc 0.12.0 exits 1 on a bad
 # signature — measured directly 2026-11-12; sigil#367 pins it in sigil's CI);
@@ -145,6 +165,7 @@ VERIFY_EOF
 chmod +x "$ROOT/verify.sh"
 
 # Manifest over everything except itself.
+# shellcheck disable=SC2094 # find leaves the manifest out
 (
     cd "$ROOT"
     if command -v sha256sum >/dev/null 2>&1; then
