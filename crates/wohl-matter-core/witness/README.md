@@ -1,8 +1,13 @@
-# Witness MC/DC — Matter verified-core seam (SWV-MATTER-002 C5)
+# Witness on the Matter seam: nothing measured (SWV-MATTER-002 C5)
 
-Feature-loop step 5: MC/DC (modified condition/decision coverage) on the
-verified-core seam glue, via [`witness`](https://github.com/pulseengine/witness)
-— the truth table, not a coverage percentage.
+**This fixture gives no MC/DC evidence.** [`witness`](https://github.com/pulseengine/witness)
+finds 0 decisions in it, so nothing is measured, and no gate or report may count
+it as covered. What wohl does measure is the lease engine, see
+[`crates/wohl-lease/witness`](../../wohl-lease/witness/README.md).
+
+`run-witness.sh` in this folder is the entry point that CI and the release call.
+It first states that the seam is not measured (and turns red if that ever
+changes), then runs the gate on the lease engine, which decides the result.
 
 ## What this fixture is
 
@@ -29,42 +34,22 @@ W=target/wasm32-unknown-unknown/release/wohl_matter_seam_mcdc.wasm
 "$WT" report --input r.json --format mcdc
 ```
 
-## Finding — the seam decision is flat, so MC/DC = branch coverage here
+## Finding: the seam decision has no branch in the wasm
 
 `seam_available` is a **flat two-condition OR** (`buffered || incoming`). At
 `opt-level = 1` on `wasm32-unknown-unknown`, rustc lowers it to a **branchless
-bitwise OR**, so `witness` recovers **0 multi-condition decisions** — there is
-no MC/DC truth table to reconstruct, and MC/DC is satisfied by (equivalent to)
-branch coverage. This was confirmed against many spellings of the decision
+bitwise OR**, so `witness` recovers **0 decisions**. There is no
+truth table and no branch either, so neither MC/DC nor branch coverage has been
+measured. This was confirmed against many spellings of the decision
 (`||`, `if/else`, `black_box`, an opaque `#[inline(never)]` poll, the nested
 `a || (!a && b)`): all collapse, because the two conditions are simple and
 mergeable.
 
-Per witness's "structured evidence, not a percentage" philosophy, **that is the
-honest result**: the Matter seam glue contains no rich (nested, non-mergeable)
-decision, so there is nothing for MC/DC to add over branch coverage. A real
+A real
 MC/DC truth table only appears for decisions like the ISO leap-year rule
 `(y%4==0 && y%100!=0) || (y%400==0)`, where the `&&` over distinct moduli keeps
 a `br_if` chain rustc cannot fuse.
 
-## Capability proof (witness works)
-
-To show the pipeline + tool are wired and functional, the same steps on the
-leap-year decision reconstruct full MC/DC with masking + unique-cause proofs:
-
-```
-decision #0 lib.rs:6: FullMcdc
-  truth table:
-    row 0: {c0=T}        -> T
-    row 1: {c0=F, c1=T}  -> T
-    row 2: {c0=F, c1=F}  -> F
-  conditions:
-    c0 (branch 0): proved via rows 0+2 (masking)
-    c1 (branch 1): proved via rows 1+2 (unique-cause)
-  decisions: 1/1 full MC/DC; conditions: 2 proved, 0 gap, 0 dead
-```
-
-So witness MC/DC is available for the verified-core line; it simply has no rich
-decision to report on in the current seam glue. If a future seam grows a
-multi-condition guard (e.g. a commissioning-window predicate), drop it into a
-fixture here and `witness report --format mcdc` yields its truth table.
+If a future seam gets a decision with branches (for example a check of the
+commissioning window), this step turns red and the fixture needs vectors and
+expected numbers like those of the lease engine.

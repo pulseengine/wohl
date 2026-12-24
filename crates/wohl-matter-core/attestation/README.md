@@ -42,6 +42,7 @@ The production form is a **build-stage attestation in CI**: after
 verify what was built. That CI step is the remaining productionization; the
 chain itself is shown working here.
 
-The witness MC/DC evidence (`../witness/`) feeds the same attestation story:
+The witness fixture for the Matter seam (`../witness/`) measures nothing, so there
+is no coverage evidence of this component to sign. For a report that does exist,
 `witness attest` emits a DSSE envelope that `sigil`'s `wsc verify` consumes, so
 the coverage evidence can be signed alongside the component.

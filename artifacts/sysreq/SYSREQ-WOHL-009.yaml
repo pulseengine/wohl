@@ -7,7 +7,7 @@ artifacts:
       Every published wohl release shall carry the verification evidence an
       assessor needs to re-check the release's claims without access to the
       build environment: the rivet traceability state, the witness MC/DC
-      result for the Matter seam, and the attestation over the composed
+      result for the lease engine (wohl-lease), and the attestation over the composed
       component. The evidence shall be generated for every release however
       it is published — a release cut by automation carries the same
       evidence as one cut by hand (wohl#64 documents the failure mode:
