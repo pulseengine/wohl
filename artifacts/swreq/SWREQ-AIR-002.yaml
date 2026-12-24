@@ -17,7 +17,7 @@ artifacts:
       alert naming its metric; downstream deduplication collapses
       repeats. CO2 has its own requirement and is evaluated by the same
       monitor on the same reading.
-    tags: [air-quality, pm25, voc, health, verus]
+    tags: [air-quality, pm25, voc, health]
     fields:
       req-type: functional
       priority: must

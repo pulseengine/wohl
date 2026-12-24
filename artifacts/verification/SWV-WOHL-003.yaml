@@ -5,8 +5,16 @@ artifacts:
     status: approved
     description: >
       SW-level verification that the AirMonitor satisfies all air quality
-      software requirements. Combines unit test evidence (UV-AIR-001)
-      and formal verification evidence (UV-AIR-002).
+      software requirements.
+      The evidence is the unit tests (UV-AIR-001) and the Kani harnesses of
+      the unit (cargo kani -p wohl-air), which prove only what the unit's
+      design entry lists for them.
+
+      Open: UV-AIR-002, a Verus proof of this unit, was planned and never
+      done. Its entry was removed on 2026-04-13 (8c6c1bca9) without a reason
+      given, and this text went on naming it as evidence. Since 2026-05-19
+      Kani is the floor for all units, and Verus is used for the alert
+      dispatcher only. What Kani does not prove here has no proof.
     tags: [verification, air-quality, swe-6]
     fields:
       method: automated-test

@@ -3,7 +3,8 @@
 //! Monitors door/window contacts. Alerts if open too long or
 //! opened at unexpected times (night hours).
 //!
-//! Properties verified (Verus SMT/Z3):
+//! Properties annotated for Verus. No Verus run covers this file; Kani checks the
+//! plain version (plain/src/engine.rs):
 //!   DOOR-P01: Invariant — contact_count bounded by MAX_CONTACTS
 //!   DOOR-P02: Bounded output — alert_count <= MAX_ALERTS_PER_CHECK
 //!   DOOR-P03: Open-too-long correct — alert iff duration > max_open_sec

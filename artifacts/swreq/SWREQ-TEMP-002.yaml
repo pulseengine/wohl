@@ -11,7 +11,7 @@ artifacts:
       above it (warning vs critical bands) is the dispatcher's mapping,
       not a second engine threshold. The threshold is configurable per
       zone at registration.
-    tags: [temperature, overheat, safety, verus]
+    tags: [temperature, overheat, safety]
     fields:
       req-type: safety
       priority: must

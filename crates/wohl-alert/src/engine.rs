@@ -3,7 +3,8 @@
 //! SAFETY-CRITICAL: deduplication and rate-limiting prevent alert fatigue
 //! while ensuring genuine alerts are never silently dropped.
 //!
-//! Properties verified (Verus SMT/Z3):
+//! Properties annotated for Verus. No Verus run covers this file; the proof of the
+//! dispatcher is about a model of it (proofs/verus/alert_dedup.rs):
 //!   ALERT-P01: Dedup correct — same (zone_id, alert_type) within cooldown is Deduplicated
 //!   ALERT-P02: Rate limit correct — exceeding MAX_ALERTS_PER_MINUTE yields RateLimited
 //!   ALERT-P03: Bounded output — recent_count bounded by MAX_RECENT_ALERTS

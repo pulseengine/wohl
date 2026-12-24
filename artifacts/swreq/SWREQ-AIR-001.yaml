@@ -11,7 +11,7 @@ artifacts:
       critical threshold emits both the warning and the critical alert;
       downstream deduplication collapses repeats, and the dual emission
       ensures the critical alert can never be masked.
-    tags: [air-quality, co2, health, verus]
+    tags: [air-quality, co2, health]
     fields:
       req-type: functional
       priority: must

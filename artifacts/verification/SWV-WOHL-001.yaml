@@ -5,9 +5,16 @@ artifacts:
     status: approved
     description: >
       SW-level verification that the LeakDetector satisfies all water leak
-      software requirements. Combines unit test evidence (UV-LEAK-001)
-      and formal verification evidence (UV-LEAK-002) to demonstrate
-      SWREQ-LEAK-001 through SWREQ-LEAK-003 are met.
+      software requirements.
+      The evidence is the unit tests (UV-LEAK-001) and the Kani harnesses of
+      the unit (cargo kani -p wohl-leak), which prove only what the unit's
+      design entry lists for them.
+
+      Open: UV-LEAK-002, a Verus proof of this unit, was planned and never
+      done. Its entry was removed on 2026-04-13 (8c6c1bca9) without a reason
+      given, and this text went on naming it as evidence. Since 2026-05-19
+      Kani is the floor for all units, and Verus is used for the alert
+      dispatcher only. What Kani does not prove here has no proof.
     tags: [verification, water-leak, swe-6]
     fields:
       method: automated-test

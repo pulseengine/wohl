@@ -13,7 +13,7 @@ artifacts:
       the repeats. Closing the contact at or before the timeout expiry
       cancels the pending alert; a close after an alert was emitted
       stops further repeats and emits nothing itself.
-    tags: [door-watch, timeout, security, verus]
+    tags: [door-watch, timeout, security]
     fields:
       req-type: functional
       priority: must
