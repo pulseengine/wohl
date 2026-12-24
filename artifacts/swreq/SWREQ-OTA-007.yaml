@@ -18,7 +18,7 @@ artifacts:
       version to the same device again without an owner action, because the
       version floor does not refuse it. Both numbers are proposals. The
       start count and the rollback at start belong to the node bootloader
-      and need the agreement of gale-boot. Rationale: without a limit, a
+      and need its agreement; which bootloader is still open. Rationale: without a limit, a
       device that never confirms keeps a floor below its running version,
       and the confirm-window exception of the floor check hides it.
     tags: [ota, anti-rollback, confirm-window, rollback]
