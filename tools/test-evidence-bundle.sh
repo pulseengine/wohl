@@ -8,7 +8,9 @@
 #   green:  assembled bundle passes its own verify.sh (stub verifier)
 #   red 1:  no signature verifier on PATH          -> verify.sh fails
 #   red 2:  a tampered evidence file               -> verify.sh fails
-#   red 3:  witness report with non-zero gap rows  -> verify.sh fails
+#   red 3:  condition not shown and not justified  -> verify.sh fails
+#   red 3b: witness report that measured nothing, does not say what it
+#           measured, or is about another program   -> verify.sh fails
 #   red 4:  verifier that rejects the signature    -> verify.sh fails
 #   red 5:  verifier exits non-zero despite phrase -> verify.sh fails
 #
@@ -18,16 +20,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/wohl-evidence.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 # ── fixtures ──────────────────────────────────────────────────────────
 F="$WORK/fixtures"; mkdir -p "$F"
 printf '{"artifacts": 70, "coverage": "fixture"}\n' > "$F/coverage.json"
 printf 'artifacts:\n  - id: FIXTURE-001\n'          > "$F/trace-export.yaml"
-# Mirrors run-witness.sh output: the human report line(s) plus the
-# machine-readable 'gap-total: N' contract line verify.sh gates on.
-printf 'seam fixture — conditions: 3 proved, 0 gap, 0 dead\ngap-total: 0\n' > "$F/mcdc-report.txt"
+# Mirrors the output of the witness gate (crates/wohl-lease/witness/
+# check-mcdc.sh): the contract lines verify.sh gates on.
+report() { # program, decisions, conditions, shown, gaps, dead, justified lines
+    local i
+    echo "not-measured: Matter seam (fixture)"
+    echo "measured-program: $1"
+    printf 'decisions-total: %s\nconditions-total: %s\nconditions-shown: %s\ngap-total: %s\ndead-total: %s\n' "$2" "$3" "$4" "$5" "$6"
+    for ((i = 0; i < $7; i++)); do echo "not-shown: engine.rs:10 c$i gap constant | fixture reason, long enough to count"; done
+    echo "PASS: fixture"
+}
+report wohl-lease 2 5 3 1 1 2 > "$F/mcdc-report.txt"
 printf 'not-really-wasm-but-signed-bytes\n'         > "$F/signed.wasm"
 printf 'fixture-public-key\n'                       > "$F/signing.pub"
 printf 'fixture tooling: this is a test bundle\n'   > "$F/TOOLING.txt"
@@ -85,11 +95,36 @@ printf 'tampered\n' >> "$T/wohl-vTEST-evidence/trace/trace-export.yaml"
 run_tampered() { PATH="$BIN_OK:$BASE_PATH" "$T/wohl-vTEST-evidence/verify.sh"; }
 expect_fail "rejects a tampered file" "checksum mismatch" run_tampered
 
-# ── red 3: witness gap rows (first decision clean — head -1 must not mask it)
-printf 'conditions: 2 proved, 0 gap, 0 dead\nconditions: 1 proved, 2 gap, 0 dead\ngap-total: 2\n' > "$F/mcdc-gap.txt"
-P="$WORK/gap"; mkdir -p "$P"; assemble "$F/mcdc-gap.txt" "$P"
-run_gap() { PATH="$BIN_OK:$BASE_PATH" "$P/wohl-vTEST-evidence/verify.sh"; }
-expect_fail "rejects non-zero witness gap rows" "gap row" run_gap
+# ── red 3: a condition that is only counted, not justified ────────────
+CASE=0
+red_report() { # $1 = label, $2 = message; the changed report is in $F/bad.txt
+    CASE=$((CASE + 1))
+    BAD="$WORK/report$CASE"; mkdir -p "$BAD"; assemble "$F/bad.txt" "$BAD"
+    expect_fail "$1" "$2" run_bad
+}
+run_bad() { PATH="$BIN_OK:$BASE_PATH" "$BAD/wohl-vTEST-evidence/verify.sh"; }
+report wohl-lease 2 5 3 1 1 1 > "$F/bad.txt"
+red_report "rejects a condition that is not shown and not justified" "but 1 are justified"
+report wohl-lease 2 5 3 1 1 2 | sed 's/c1 gap constant | .*/c1 gap constant |/' > "$F/bad.txt"
+red_report "rejects a justification without a reason" "but 1 are justified"
+report wohl-lease 2 5 3 1 0 1 > "$F/bad.txt"
+red_report "rejects condition counts that do not add up" "do not add up"
+
+# ── red 3b: nothing measured, does not say, or another program ────────
+report wohl-lease 0 0 0 0 0 0 > "$F/bad.txt"
+red_report "rejects a report that measured nothing" "measured 0 decisions"
+report wohl-lease 2 2 0 2 0 2 > "$F/bad.txt"
+red_report "rejects a report that showed nothing" "showed 0 conditions"
+report wohl-lease 2 5 3 1 1 2 | grep -v '^decisions-total' > "$F/bad.txt"
+red_report "rejects a report without a decision count" "no single 'decisions-total"
+{ report wohl-lease 2 5 3 1 1 2; echo "decisions-total: 9"; } > "$F/bad.txt"
+red_report "rejects a report with two decision counts" "no single 'decisions-total"
+report matter-seam 1 2 2 0 0 0 > "$F/bad.txt"
+red_report "rejects the Matter seam as evidence" "not the witness report of the wohl-lease engine"
+printf 'decisions-total: 1\ngap-total: 0\n' > "$F/bad.txt"
+red_report "rejects a report that names no program" "not the witness report of the wohl-lease engine"
+report wohl-lease 2 5 3 1 1 2 | grep -v '^PASS' > "$F/bad.txt"
+red_report "rejects the report of a red gate" "has no PASS line"
 
 # ── red 4: verifier rejects the signature ─────────────────────────────
 run_badsig() { PATH="$BIN_BAD:$BASE_PATH" "$G/wohl-vTEST-evidence/verify.sh"; }
@@ -143,4 +178,4 @@ run_bitflip() { PATH="$BIN_OK:$BASE_PATH" "$B/wohl-vTEST-evidence/verify.sh"; }
 expect_fail "rejects a corrupted-content signed component (sigil#395 class)" \
     "checksum mismatch against MANIFEST.sha256" run_bitflip
 
-echo "PASS: evidence-bundle machinery — 1 green, 8 red controls"
+echo "PASS: evidence-bundle machinery — 1 green, 17 red controls"

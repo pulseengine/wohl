@@ -78,28 +78,24 @@ artifacts:
         matter.wit *verbatim*, blocked upstream by spar's own WIT bugs
         (undefined types + mixed hyphen/underscore identifiers, above).
 
-      - C5 MC/DC: DONE (structured-evidence finding). SWV-MATTER-001 scoped
-        out witness MC/DC because the bridge ran host-side; SWARCH-WOHL-008
-        wasm-componentized the core, so the seam glue is now in scope. The
-        witness fixture (crates/wohl-matter-core/witness/) instruments the
-        seam availability decision (wait_available / recv_from: ready if
-        buffered OR incoming). FINDING: that decision is a FLAT two-condition
-        OR, which rustc (opt-level=1, wasm32-unknown-unknown) lowers to a
-        branchless bitwise OR — witness recovers 0 multi-condition decisions,
-        so MC/DC there is satisfied by / equivalent to branch coverage.
-        Confirmed against many spellings (||, if/else, black_box, opaque
-        inline-never poll, nested a||(!a&&b)) — all collapse, because the two
-        conditions are simple and mergeable. Per witness's "structured
-        evidence, not a percentage" philosophy this IS the honest result: the
-        seam contains no rich (nested, non-mergeable) decision for MC/DC to
-        report on. The same pipeline reconstructs full MC/DC (masking +
-        unique-cause) on a rich decision (the ISO leap-year rule), proving the
-        tool is wired for the verified-core line (see the fixture README).
-        CI-GATED (0.6.0, wohl#50 Track C2): `.github/workflows/witness-gate.yml`
-        builds witness from source and runs the fixture pipeline
-        (`crates/wohl-matter-core/witness/run-witness.sh`) on every PR,
-        failing on any unresolved MC/DC gap row — the finding above is now a
-        no-regression guard, no longer a manual step.
+      - C5 MC/DC: NOT MEASURED for the Matter seam. The witness fixture
+        (crates/wohl-matter-core/witness/) holds the seam availability
+        decision (wait_available / recv_from: ready if buffered OR
+        incoming). rustc lowers that flat OR to a bitwise OR without a
+        branch, so witness finds 0 decisions: neither MC/DC nor branch
+        coverage of the seam has been measured, and the fixture is no
+        evidence. Until 2026-12-24 this entry called it done.
+        The gate `.github/workflows/witness-gate.yml` runs
+        crates/wohl-matter-core/witness/run-witness.sh on every PR. It
+        states that the seam is not measured (red if that changes) and then
+        measures the wohl-lease engine
+        (crates/wohl-lease/witness/run-witness.sh), which decides the
+        result and is no evidence for the Matter core. There witness
+        reports 13 of 30 conditions as shown; the other 17 have a written
+        reason. The 13 are no evidence that these conditions are covered:
+        witness sees branches in the wasm, not the conditions in the
+        source, and the versions in use can call a condition proved when
+        it is not (witness#358).
       - C6 scry robustness gate: CI-GATED (0.6.0, wohl#50 Track C3).
         `.github/workflows/scry-gate.yml` builds scry-viz from source and
         runs `scry-viz check` on the seam fixture core wasm (`run-scry.sh`)
@@ -132,8 +128,9 @@ artifacts:
       verified-core-finalize PR (OK: signed artifact verifies / OK: tampered
       artifact rejected / PASS: sigil attestation chain intact). This sits
       alongside release.yml's existing SLSA provenance + cosign keyless
-      signing. The witness MC/DC evidence (C5) feeds the same story: `witness
-      attest` emits a DSSE envelope that sigil's `wsc verify` consumes.
+      signing. A witness report could join the same chain (`witness
+      attest` emits a DSSE envelope that sigil's `wsc verify` consumes); that is not
+      done, and for the Matter seam there is nothing to sign (C5).
     tags: [verification, matter, wasm, verified-core, swe-6]
     fields:
       method: automated-test

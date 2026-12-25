@@ -1,0 +1,55 @@
+# Test vectors for the wohl-lease engine, one call per line, run in this order
+# on one table. The last argument is the result the call must have (see
+# src/lib.rs); any other result traps. Each line is needed for what witness
+# shows: run-witness.sh removes it on its own and the gate must be red. Only a
+# line marked "check:" is there for its result alone.
+#
+# clear: 0 Cleared, 1 RefusedNoAuthority, 2 RefusedStaleEvidence,
+#        3 UnknownObligation, 4 NothingLatched
+
+# register: the three refusals, each against an accepted call
+register=0,10,100,0      # obligation id 0 is refused
+register=7,10,100,1      # slot 0, lease 10, anchored at 100
+register=7,10,100,0      # a duplicate is refused
+
+# find, get, monitor_at
+get=7,1                  # check: found
+get=9,0                  # check: not found, ids differ, then the end of the table
+monitor_at=0,7           # slot in use
+monitor_at=1,0           # slot not in use
+
+# tick and clear, a fresh and a stale monitor
+tick=110,0               # check: age 10 is the lease: still fresh
+clear=7,110,1,4          # nothing latched yet
+tick=111,1               # age 11: stale, fallback becomes active
+tick=112,0               # still stale, but no new activation
+clear=9,111,1,3          # unknown obligation
+clear=7,110,0,1          # fresh, but no authority
+clear=7,111,1,2          # authority, but stale
+
+# evidence: seen through the ticks that follow
+evidence=9,120,120,0     # unknown obligation
+evidence=7,300,120,1     # dated in the future: held as 120, not 300
+evidence=7,50,121,1      # older than what is held: ignored
+tick=130,0               # age 10 with 120 held; 80 would be stale with 50 held
+tick=131,1               # check: stale again, 300 is not held; signals again, still latched
+evidence=7,131,131,1     # newer evidence is taken
+clear=7,131,1,0          # authority and fresh: cleared
+
+# register again: a full table (16 monitors) refuses one more
+register=101,10,100,1
+register=102,10,100,1
+register=103,10,100,1
+register=104,10,100,1
+register=105,10,100,1
+register=106,10,100,1
+register=107,10,100,1
+register=108,10,100,1
+register=109,10,100,1
+register=110,10,100,1
+register=111,10,100,1
+register=112,10,100,1
+register=113,10,100,1
+register=114,10,100,1
+register=115,10,100,1
+register=116,10,100,0
