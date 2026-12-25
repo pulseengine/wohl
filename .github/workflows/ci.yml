@@ -736,7 +736,7 @@ jobs:
           repository: pulseengine/plant
           # examples/bundle pack as verified against wohl's verify.sh on
           # 2026-12-04; bump deliberately.
-          ref: 8d2937fffbc597b681985fe1cca3efbe909ec405
+          ref: a679f5fbd4236ee030e45aa5f87e906e3e0648b3
           path: plant
           persist-credentials: false
       - name: Install wsc from the sigil release (cosign-verified)
