@@ -1,0 +1,46 @@
+artifacts:
+  - id: SWREQ-OTA-002
+    type: sw-req
+    title: "OTA-P07: crypto-agile manifest signature (algorithm id + variable length)"
+    status: verified
+    description: >
+      The OTA update manifest shall carry its signature as a pair of
+      (algorithm id, variable-length signature bytes), not as a fixed
+      Ed25519-sized field, so that a later post-quantum or hybrid signing
+      key is introduced as a new algorithm id rather than a wire-format
+      break. Concretely:
+        - the manifest declares `sig_alg` (u16 id) and `sig_len` (u16),
+          followed by `sig_len` signature bytes;
+        - the signature buffer and the manifest size bound are sized for
+          post-quantum signatures: MAX_SIG_BYTES must hold at least a
+          hybrid Ed25519 + ML-DSA-65 signature (64 + 3309 = 3373 bytes)
+          and an SLH-DSA-SHA2-128s signature (7856 bytes);
+        - v1 accepts exactly one algorithm id (Ed25519, id 1, 64-byte
+          signature); any unknown id is refused with a distinct error and
+          the update never reaches Ready, regardless of the verifier and
+          the image digest;
+        - a declared signature length that does not match the algorithm's
+          expected length is refused;
+        - signature verification is performed by a real Ed25519 backend
+          over the manifest's canonical signed bytes; the always-accept
+          stub is confined to tests and bounded model checking.
+      Decision pqc-ota-agile (owner, 2026-12-12), taken while the manifest
+      wire format is still unbuilt.
+    tags: [ota, firmware, crypto-agility, post-quantum, security, kani]
+    fields:
+      req-type: safety
+      priority: must
+      verification-criteria: >
+        Falsification tests in crates/wohl-ota (engine.rs): an unknown
+        algorithm id is refused and the verifier is never consulted; a
+        hybrid-size (3373-byte) and an SLH-DSA-128s-size (7856-byte)
+        signature fit within MAX_SIG_BYTES while an over-bound length is
+        rejected as malformed; a wrong-length Ed25519 signature is
+        refused; a genuine Ed25519 signature over the canonical signed
+        bytes verifies end-to-end and a tampered manifest fails. Kani
+        OTA-P07 proves an unknown algorithm id never reaches Ready for
+        any manifest, digest and verifier verdict. CI job "Kani:
+        wohl-ota" gates the proofs.
+    links:
+      - type: derives-from
+        target: SYSREQ-WOHL-008
