@@ -1,6 +1,12 @@
 # Installing `wohl-hub`
 
-The Wohl Hub is the verified home-supervision orchestrator: it wires the
+> **Do not rely on wohl to warn you of a water leak.** wohl can miss a leak and raise no alarm. This affects all versions so far (0.1.0 to 0.7.0) and builds from the source code. Other alarms can be missed too, for example freeze, overheating and air quality.
+>
+> Installed as a system service as our guide describes (versions 0.2.0 to 0.7.0), the hub can stop right after starting, over and over, and watch nothing. Even when wohl does raise an alarm, it only writes it to its log. It makes no sound and sends nothing to your phone.
+>
+> **What to do now:** use a separate water-leak alarm that makes its own noise, and separate alarms for anything else you count on. We are working on an update and will say here when it is out.
+
+The Wohl Hub is the home-supervision orchestrator: it wires the
 six monitor crates (`wohl-leak`, `wohl-temp`, `wohl-air`, `wohl-door`,
 `wohl-power`, `wohl-alert`) and the Relay engines into a single
 long-running daemon. This guide covers three deployment shapes:
@@ -11,10 +17,6 @@ long-running daemon. This guide covers three deployment shapes:
   builds outside the matrix, or when you need to track `main`.
 - **Docker / Compose** — useful for local trials, CI smoke tests, or
   running the hub on a NAS / homelab box.
-
-> Wohl's tagline is "Verified. Always on." — every option here is
-> shaped so a freshly installed hub stays up across crashes, power
-> blips, and OS upgrades without operator babysitting.
 
 ---
 

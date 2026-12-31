@@ -2,22 +2,26 @@
 
 *Wohl wahrt.* — Maintains the well-being of your home.
 
+> **Do not rely on wohl to warn you of a water leak.** wohl can miss a leak and raise no alarm. This affects all versions so far (0.1.0 to 0.7.0) and builds from the source code. Other alarms can be missed too, for example freeze, overheating and air quality.
+>
+> Installed as a system service as our guide describes (versions 0.2.0 to 0.7.0), the hub can stop right after starting, over and over, and watch nothing. Even when wohl does raise an alarm, it only writes it to its log. It makes no sound and sends nothing to your phone.
+>
+> **What to do now:** use a separate water-leak alarm that makes its own noise, and separate alarms for anything else you count on. We are working on an update and will say here when it is out.
+
 [![CI](https://github.com/pulseengine/wohl/actions/workflows/ci.yml/badge.svg)](https://github.com/pulseengine/wohl/actions/workflows/ci.yml)
 
-Verified embedded sensor monitoring on the [PulseEngine](https://github.com/pulseengine) toolchain. The hub runs on [Relay](https://github.com/pulseengine/relay), and several monitor cores embed Relay engines (watchpoint tables, subscription tables). Sensor nodes publish typed streams over CCSDS; the hub routes them through six verified monitor components and dispatches alerts.
-
-Verified. Always on.
+Embedded sensor monitoring on the [PulseEngine](https://github.com/pulseengine) toolchain. The hub runs on [Relay](https://github.com/pulseengine/relay), and several monitor cores embed Relay engines (watchpoint tables, subscription tables). Sensor nodes publish typed streams over CCSDS; the hub routes them through six monitor components and dispatches alerts.
 
 ## Components
 
 | Component | Input | Output | Safety |
 |---|---|---|---|
-| Water Leak | stream\<water-event\> | stream\<alert\> | CRITICAL — immediate, no delay |
+| Water Leak | stream\<water-event\> | stream\<alert\> | Critical; see the warning above |
 | Temperature | stream\<temperature\> | stream\<alert\> | Freeze/overheat protection |
 | Air Quality | stream\<air-quality\> | stream\<alert\> | CO2/PM2.5/VOC monitoring |
 | Door Watch | stream\<contact-event\> | stream\<alert\> | Open door/window detection |
 | Power Meter | stream\<power-reading\> | stream\<alert\> | Usage + anomaly detection |
-| Alert Dispatcher | stream\<alert\> | notifications | Dedup, rate-limit, deliver |
+| Alert Dispatcher | stream\<alert\> | log entries | Dedup, rate-limit, write to the log |
 
 All component cores are `no_std`, `no_alloc`, and verified by Kani bounded model checking.
 
