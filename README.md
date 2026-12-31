@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/pulseengine/wohl/actions/workflows/ci.yml/badge.svg)](https://github.com/pulseengine/wohl/actions/workflows/ci.yml)
 
-Verified embedded sensor monitoring on the [PulseEngine](https://github.com/pulseengine) toolchain. The hub runs on [Relay](https://github.com/pulseengine/relay), and several monitor cores embed Relay engines (watchpoint tables, subscription tables). Sensor nodes publish typed streams over CCSDS; the hub routes them through six verified monitor components and dispatches alerts.
+Embedded sensor monitoring on the [PulseEngine](https://github.com/pulseengine) toolchain. The hub runs on [Relay](https://github.com/pulseengine/relay), and several monitor cores embed Relay engines (watchpoint tables, subscription tables). Sensor nodes publish typed streams over CCSDS; the hub routes them through six monitor components and dispatches alerts.
 
 ## Components
 

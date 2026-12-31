@@ -6,7 +6,7 @@
 >
 > **What to do now:** use a separate water-leak alarm that makes its own noise, and separate alarms for anything else you count on. We are working on an update and will say here when it is out.
 
-The Wohl Hub is the verified home-supervision orchestrator: it wires the
+The Wohl Hub is the home-supervision orchestrator: it wires the
 six monitor crates (`wohl-leak`, `wohl-temp`, `wohl-air`, `wohl-door`,
 `wohl-power`, `wohl-alert`) and the Relay engines into a single
 long-running daemon. This guide covers three deployment shapes:
