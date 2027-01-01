@@ -6,5 +6,5 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 [dependencies]
-wit-bindgen = "0.63"
+wit-bindgen = "0.64"
 [workspace]
